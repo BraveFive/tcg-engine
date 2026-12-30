@@ -12,7 +12,7 @@
 
 ## 開発状況
 <!-- 更新: /kickoff（フェーズのみ）、/plan-milestones（表を作る）、G3 と G4 の承認時に /after-approval。最新版は /release と、gate:release の承認時に /after-approval -->
-- フェーズ: 3-GitHub機能選定
+- フェーズ: 4-計画
 - 最新版: なし（版の一覧は [docs/releases.md](docs/releases.md)）
 - 最終更新: 2026-12-31
 
