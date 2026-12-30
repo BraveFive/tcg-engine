@@ -1,0 +1,6 @@
+# 結果報告を target/nextest/default/junit.xml に書き出す（spec-lint が読む）
+[profile.default]
+fail-fast = false
+
+[profile.default.junit]
+path = "junit.xml"

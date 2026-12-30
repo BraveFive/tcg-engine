@@ -12,9 +12,9 @@
 
 ## 開発状況
 <!-- 更新: /kickoff（フェーズのみ）、/plan-milestones（表を作る）、G3 と G4 の承認時に /after-approval。最新版は /release と、gate:release の承認時に /after-approval -->
-- フェーズ: 2-技術選定
+- フェーズ: 3-GitHub機能選定
 - 最新版: なし（版の一覧は [docs/releases.md](docs/releases.md)）
-- 最終更新: 2026-12-30
+- 最終更新: 2026-12-31
 
 | マイルストーン | 遊べるようになること | 状態 |
 |----------------|----------------------|------|
@@ -35,12 +35,56 @@
 G3 の動作確認は、対象OSのテスト用PCで自分でビルドして行います。
 署名のない実行ファイルを配布すると、SmartScreen やセキュリティソフトに止められやすいためです。
 
-（G1 の後に記入: 必要なツールと導入手順、テスト用の clone の手順。PC の中のパスは書かない）
+対象は Windows（x64）です。
+
+### 必要なツール
+PowerShell で次を順に実行します。終わったら、PowerShell を開き直してください。
+
+```powershell
+winget install --id Git.Git -e
+```
+
+```powershell
+winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+```powershell
+winget install --id Rustlang.Rustup -e
+```
+
+- 2 つ目は C++ のビルドツールで、数 GB の空き容量が必要です。Visual Studio の「C++ によるデスクトップ開発」が入っていれば不要です
+- Rust の版は `rust-toolchain.toml` で決めています。最初のビルドのときに、その版が自動で導入されます
+- Unity と Node.js は、それぞれの組み込み例を確認するマイルストーンから使います
+
+### テスト用の clone
+好きな場所で PowerShell を開き、次を実行します。開発用とは別のフォルダにしてください。
+
+```powershell
+git clone https://github.com/BraveFive/tcg-engine.git tcg-engine-playtest
+```
+
+準備ができたかは、作ったフォルダの中で次を実行して確かめます。対戦ツールの名前と版番号が表示されれば完了です。
+
+```powershell
+cargo run --release -p tcg-engine-cli
+```
 
 ### 誤検出されたとき
 ローカルでビルドした実行ファイルが、まれにセキュリティソフトに誤検出されることがあります。
 その場合は、テスト用の clone のビルド出力先だけを除外に登録してください。
-（G1 の後に記入: ビルド出力先のフォルダと、対象OSでの除外の登録・解除の方法）
+ビルド出力先は `target` フォルダです。Microsoft Defender の場合は、管理者権限の PowerShell をテスト用の clone のフォルダで開いて実行します。
+
+登録:
+
+```powershell
+Add-MpPreference -ExclusionPath (Resolve-Path .\target).Path
+```
+
+解除（設定は解除するまで残ります）:
+
+```powershell
+Remove-MpPreference -ExclusionPath (Resolve-Path .\target).Path
+```
 
 ## 動作確認の手順（G3）
 1. PR に届いた最新の「【Claude】確認をお願いします」コメントのコマンドを、テスト用の clone のフォルダで開いたターミナルに貼り付けて実行する（ビルドして起動する）
@@ -51,4 +95,7 @@ G3 の動作確認は、対象OSのテスト用PCで自分でビルドして行�
 
 ## 開発の進め方
 このライブラリは、Claude Code によるゲート駆動の自律開発で作っています。
-進め方は [docs/PROCESS.md](docs/PROCESS.md)、Claude が従うルールは [CLAUDE.md](CLAUDE.md) にあります。
+使う技術とその理由は [docs/decisions/0001-tech-stack.md](docs/decisions/0001-tech-stack.md)、進め方は [docs/PROCESS.md](docs/PROCESS.md)、Claude が従うルールは [CLAUDE.md](CLAUDE.md) にあります。
+
+## ライセンス
+[MIT](LICENSE)

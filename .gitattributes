@@ -6,3 +6,8 @@
 *.cmd text eol=crlf
 
 # 以下は G1（技術選定）の後に、エンジンの資産形式に合わせて追記する（バイナリ資産には binary を指定する）
+# ビルドのときに取り込むファイルの内容が、OS によって変わらないようにする
+*.rs text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
+Cargo.lock text eol=lf

@@ -1,0 +1,19 @@
+[package]
+name = "tcg-engine-cli"
+description = "見本ルールを遊ぶ、文字だけの対戦ツール"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tcg"
+path = "src/main.rs"
+
+[dependencies]
+tcg-engine-core.workspace = true
+
+[lints]
+workspace = true
