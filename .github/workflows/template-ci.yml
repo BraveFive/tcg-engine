@@ -1,0 +1,29 @@
+# テンプレートに同梱するスクリプト（scripts/）のテスト。このテンプレートのリポジトリだけで動く。
+#
+# 「Use this template」で作ったゲームのリポジトリにもこのファイルはコピーされるが、下の if でジョブは
+# スキップされる。ゲーム側では削除してよい。ゲームの CI は templates/github/workflows/ci.yml から作る（G2）。
+# テンプレートのリポジトリの名前か所有者を変えたときは、if の値も変えること（変えないとテストが動かない）。
+name: template-ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test-scripts:
+    if: github.repository == 'BraveFive/game-dev-template'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      # Chrome がないと、デザインの抽出のテストが失敗ではなくスキップになるため、先に確かめる
+      - name: Chrome があることを確かめる
+        run: google-chrome --version
+
+      - name: スクリプトのテスト
+        run: python3 -m unittest discover -s scripts/tests

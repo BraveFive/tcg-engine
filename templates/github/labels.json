@@ -1,0 +1,7 @@
+[
+  { "name": "gate:stack",     "color": "5319e7", "description": "G1: 言語・エンジン・ライブラリの選定や変更（人間の承認待ち）" },
+  { "name": "gate:github",    "color": "1d76db", "description": "G2: GitHub 機能の追加や変更（人間の承認待ち）" },
+  { "name": "gate:milestone", "color": "0e8a16", "description": "G3: マイルストーン完了。試験項目書による確認待ち" },
+  { "name": "gate:change",    "color": "d93f0b", "description": "G4: 仕様変更の影響確認待ち" },
+  { "name": "gate:release",   "color": "fbca04", "description": "版番号とリリースの要否の確認待ち" }
+]

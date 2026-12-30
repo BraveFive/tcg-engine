@@ -1,0 +1,8 @@
+# 改行コードを統一する（Windows の core.autocrlf による差分や、スクリプトの破損を防ぐ）
+* text=auto
+*.sh text eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 以下は G1（技術選定）の後に、エンジンの資産形式に合わせて追記する（バイナリ資産には binary を指定する）

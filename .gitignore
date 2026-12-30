@@ -1,0 +1,13 @@
+# Claude Code のローカル状態
+.claude/.state/
+.claude/settings.local.json
+
+# 環境変数・認証情報
+.env
+.env.*
+
+# 仕様書の閲覧用 HTML（scripts/spec-view.py が docs/spec.md から作る）
+docs/spec.html
+
+# 以下は G1（技術選定）の後に、エンジンに合わせて追記する
+__pycache__/

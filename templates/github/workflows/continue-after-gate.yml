@@ -1,0 +1,60 @@
+# 承認後の自動再開（G2 で承認された場合のみ .github/workflows/ に配置する）
+#
+# リポジトリオーナーがゲート PR に /approve または /revise をコメントすると、
+# GitHub のランナー上で Claude が /after-approval を実行する。
+#
+# 必要な準備（人間が行う）
+#   - Claude GitHub App のインストール: https://github.com/apps/claude
+#   - Secrets に CLAUDE_CODE_OAUTH_TOKEN（または ANTHROPIC_API_KEY）を登録
+#
+# セキュリティ上の注意
+#   - オーナー以外のコメントには反応しない（プロンプトインジェクション対策）
+#   - Claude に渡すのは PR 番号だけで、コメント本文は Claude が gh で自分で取得して検証する
+name: continue-after-gate
+
+on:
+  issue_comment:
+    types: [created]
+
+concurrency:
+  group: gate-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  continue:
+    if: >
+      github.event.issue.pull_request != null &&
+      github.event.comment.user.login == github.repository_owner &&
+      github.event.comment.author_association == 'OWNER' &&
+      (startsWith(github.event.comment.body, '/approve') || startsWith(github.event.comment.body, '/revise')) &&
+      contains(join(github.event.issue.labels.*.name, ','), 'gate:')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5   # G2 で最新版を確認する
+        with:
+          fetch-depth: 0
+
+      # TODO(G2): 技術選定の結果に合わせて、ツールチェーンのセットアップを書く
+      # 例（Rust）:
+      # - uses: dtolnay/rust-toolchain@stable
+      # - uses: Swatinem/rust-cache@v2
+      # 例（Godot）: headless 版のエディタとエクスポートテンプレートを取得する
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: |
+            このリポジトリの CLAUDE.md を読み、.claude/skills/after-approval/SKILL.md の手順に従って
+            PR #${{ github.event.issue.number }} を処理してください。
+            処理が次のマイルストーンの実装に続く場合は、.claude/skills/next-milestone/SKILL.md に従って
+            G3 の PR を出すところまで進めてください。
+          claude_args: |
+            --max-turns 300
