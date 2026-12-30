@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/cli"]
+
+[workspace.package]
+version = "0.0.0" # 版番号は /release が決める
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+repository = "https://github.com/BraveFive/tcg-engine"
+publish = false
+
+[workspace.dependencies]
+tcg-engine-core = { path = "crates/core" }
+serde_json = "1.0"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# 配布用のビルドでも桁あふれを検出し、環境による結果のずれを防ぐ（spec 4.2）
+[profile.release]
+overflow-checks = true

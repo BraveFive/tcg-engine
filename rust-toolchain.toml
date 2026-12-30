@@ -1,0 +1,5 @@
+# Linux とテスト用PCで同じ版を使う。変えるときは gate:stack を経る
+[toolchain]
+channel = "1.98.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

@@ -11,3 +11,6 @@ docs/spec.html
 
 # 以下は G1（技術選定）の後に、エンジンに合わせて追記する
 __pycache__/
+# Rust のビルド出力（テストの結果報告を含む）と cargo-mutants の出力
+/target/
+/mutants.out*/

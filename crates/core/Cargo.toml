@@ -1,0 +1,19 @@
+[package]
+name = "tcg-engine-core"
+description = "TCG の対戦を進行する、組み込み用ライブラリの核"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+
+[[test]]
+name = "acceptance"
+path = "../../tests/acceptance/core.rs"
+
+[lints]
+workspace = true

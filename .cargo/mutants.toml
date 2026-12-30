@@ -1,0 +1,2 @@
+# cargo-mutants の設定。使い方は docs/decisions/0001-tech-stack.md
+test_tool = "nextest"
