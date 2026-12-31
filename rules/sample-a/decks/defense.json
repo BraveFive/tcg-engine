@@ -2,11 +2,14 @@
   "name": "守りのデッキ",
   "cards": [
     { "card": "MA-01", "count": 3 },
-    { "card": "MA-02", "count": 6 },
+    { "card": "MA-02", "count": 3 },
     { "card": "MA-03", "count": 3 },
-    { "card": "MA-04", "count": 3 },
     { "card": "MA-05", "count": 3 },
-    { "card": "MA-06", "count": 6 },
-    { "card": "MA-07", "count": 6 }
+    { "card": "MA-06", "count": 3 },
+    { "card": "MA-07", "count": 3 },
+    { "card": "MA-08", "count": 3 },
+    { "card": "MA-10", "count": 3 },
+    { "card": "MA-11", "count": 3 },
+    { "card": "MA-12", "count": 3 }
   ]
 }

@@ -2,9 +2,14 @@
   "id": "sample-a",
   "name": "見本ルール A",
   "players": 2,
-  "card_types": ["unit"],
+  "card_types": ["unit", "spell"],
   "card_values": ["attack", "health"],
   "health": "health",
+  "player_health": "life",
+  "tags": {
+    "guard": { "name": "守護" },
+    "haste": { "name": "速攻" }
+  },
   "player_values": {
     "life": { "name": "体力", "initial": 20 },
     "mana": { "name": "マナ", "initial": 0, "min": 0, "max": 10 },
@@ -17,6 +22,7 @@
     "discard": { "name": "捨て札", "visible_to": "all" }
   },
   "deck_zone": "deck",
+  "play_zones": ["field"],
   "setup": [
     { "players": "all", "do": [{ "op": "shuffle", "zone": "deck" }] },
     { "players": "all", "do": [{ "op": "draw", "from": "deck", "to": "hand", "count": 4 }] },
@@ -37,7 +43,7 @@
       "id": "main",
       "name": "メイン",
       "end_name": "ターンを終える",
-      "actions": ["play_unit"],
+      "actions": ["play_unit", "cast_spell"],
       "attack": true
     },
     {
@@ -60,6 +66,13 @@
       "card_type": "unit",
       "pay_cost": true,
       "do": [{ "op": "move_self", "to": "field" }]
+    },
+    "cast_spell": {
+      "name": "使う",
+      "from": "hand",
+      "card_type": "spell",
+      "pay_cost": true,
+      "do": [{ "op": "card_effect" }, { "op": "move_self", "to": "discard" }]
     }
   },
   "attack": {
@@ -69,7 +82,9 @@
     "target_player": "life",
     "damage": "mutual",
     "per_turn": 1,
-    "wait_a_turn": true
+    "wait_a_turn": true,
+    "guard": "guard",
+    "haste": "haste"
   },
   "checks": [
     { "check": "move_cards", "zone": "field", "value": "health", "at_most": 0, "to": "discard" },

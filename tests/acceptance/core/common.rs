@@ -185,3 +185,153 @@ impl Picker {
         actions[index].clone()
     }
 }
+
+/// 効果のあるカードを使うためのルール。応答は使わない。
+/// ユニットは場に出し、道具も場に置き、呪文は効果を行ってから捨て札に移る。
+pub fn effect_rules() -> Value {
+    let mut rules = base_rules();
+    rules["card_types"] = json!(["unit", "item", "spell"]);
+    rules["player_health"] = json!("life");
+    rules["play_zones"] = json!(["field"]);
+    rules["marks"] = json!({"charm": {"name": "お守り"}});
+    rules["player_values"]["mana"]["initial"] = json!(9);
+    rules["player_values"]["gem"] = json!({"name": "宝石", "initial": 1});
+    rules["phases"][0]["actions"] = json!(["play", "place", "cast"]);
+    rules["actions"]["place"] = json!({
+        "name": "置く", "from": "hand", "card_type": "item", "pay_cost": true,
+        "do": [{"op": "move_self", "to": "field"}]
+    });
+    rules["actions"]["cast"] = json!({
+        "name": "唱える", "from": "hand", "card_type": "spell", "pay_cost": true,
+        "do": [{"op": "card_effect"}, {"op": "move_self", "to": "discard"}]
+    });
+    rules
+}
+
+/// コストも効果もないユニット。
+pub fn unit(id: &str, attack: i64, health: i64) -> Value {
+    json!({"id": id, "name": id, "type": "unit", "values": {"attack": attack, "health": health}})
+}
+
+/// コストのない呪文。
+pub fn spell(id: &str, on_use: &Value) -> Value {
+    json!({"id": id, "name": id, "type": "spell", "on_use": on_use})
+}
+
+/// カードに項目を足す。
+pub fn with(mut card: Value, key: &str, value: Value) -> Value {
+    card[key] = value;
+    card
+}
+
+/// 手札と、山札の残りを上から順に決めて、プレイヤー 0 が先攻の対戦を作る。
+pub fn start_with(
+    mut rules: Value,
+    cards: &[Value],
+    hands: [&[&str]; 2],
+    rest: [&[&str]; 2],
+) -> Match {
+    let draw = |count: usize| json!([{"op": "draw", "from": "deck", "to": "hand", "count": count}]);
+    rules["setup"] = json!([
+        {"players": "first", "do": draw(hands[0].len())},
+        {"players": "second", "do": draw(hands[1].len())}
+    ]);
+    let decks = [0, 1].map(|i| Deck {
+        name: format!("deck{i}"),
+        cards: hands[i]
+            .iter()
+            .chain(rest[i])
+            .map(ToString::to_string)
+            .collect(),
+    });
+    let definition = definition(&rules, &json!({ "cards": cards }));
+    let game = Match::new(definition, &decks, &config(1, Some(P0)))
+        .expect("対戦を作れない")
+        .0;
+    for (player, hand) in [P0, P1].into_iter().zip(hands) {
+        assert_eq!(zone(&game, player, "hand").len(), hand.len());
+    }
+    game
+}
+
+/// 山札の中身を問わない対戦。山札には、効果のないユニットを 5 枚ずつ入れる。
+pub fn start_hands(cards: &[Value], hand0: &[&str], hand1: &[&str]) -> Match {
+    let mut cards = cards.to_vec();
+    cards.push(unit("FILLER", 1, 1));
+    start_with(
+        effect_rules(),
+        &cards,
+        [hand0, hand1],
+        [&["FILLER"; 5], &["FILLER"; 5]],
+    )
+}
+
+/// 判断するプレイヤーの手札から、カード定義の ID でカードを探す。
+pub fn hand_card(game: &Match, card: &str) -> CardId {
+    let player = game.decision_player().expect("対戦が終わっている");
+    zone(game, player, "hand")
+        .iter()
+        .find(|c| c.card == card)
+        .unwrap_or_else(|| panic!("手札に {card} がない"))
+        .id
+}
+
+/// カードを使う行動が、一覧にあれば返す。
+pub fn use_action(game: &Match, card: CardId) -> Option<Action> {
+    game.actions()
+        .into_iter()
+        .find(|a| matches!(a, Action::UseCard { card: c, .. } if *c == card))
+}
+
+/// 判断するプレイヤーが、手札のカードを使う。対象や効果の選択は、続けて呼び出し側で行う。
+pub fn use_card(game: &mut Match, card: &str) -> (CardId, Vec<Event>) {
+    let id = hand_card(game, card);
+    let action = use_action(game, id).unwrap_or_else(|| panic!("{card} を使えない"));
+    let events = act(game, &action);
+    (id, events)
+}
+
+/// 選択待ちで、カードを選ぶ。
+pub fn choose(game: &mut Match, card: CardId) -> Vec<Event> {
+    act(game, &Action::ChooseCard { card })
+}
+
+/// 対象を一つ選ぶカードを使う。
+pub fn use_on(game: &mut Match, card: &str, target: CardId) -> Vec<Event> {
+    use_card(game, card);
+    choose(game, target)
+}
+
+/// 選択待ちの選択肢。やめる行動と投了を除く。
+pub fn choices(game: &Match) -> Vec<Action> {
+    assert_ne!(game.state().choice, None, "選択待ちではない");
+    game.actions()
+        .into_iter()
+        .filter(|a| !matches!(a, Action::Cancel | Action::Concede))
+        .collect()
+}
+
+/// 選択肢が、決まったカードを選ぶ行動だけであることを確かめる。並び順は問わない。
+pub fn assert_card_choices(game: &Match, expected: &[CardId]) {
+    let actual = choices(game);
+    assert_eq!(actual.len(), expected.len(), "{actual:?}");
+    for card in expected {
+        assert!(
+            actual.contains(&Action::ChooseCard { card: *card }),
+            "{card:?} がない: {actual:?}"
+        );
+    }
+}
+
+pub fn player_value(game: &Match, player: PlayerId, value: &str) -> i64 {
+    game.state().players[player.0].values[value]
+}
+
+/// 場のカードの、今の能力の値。
+pub fn field_value(game: &Match, player: PlayerId, card: CardId, value: &str) -> i64 {
+    card_in(game, player, "field", card).values[value]
+}
+
+pub fn has_card(game: &Match, player: PlayerId, zone_id: &str, card: CardId) -> bool {
+    zone(game, player, zone_id).iter().any(|c| c.id == card)
+}

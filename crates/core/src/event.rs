@@ -64,6 +64,43 @@ pub enum Event {
         after: i64,
         cause: Option<CardRef>,
     },
+    /// 誘発した効果が始まった（spec 4.8）。
+    Triggered { player: PlayerId, card: CardRef },
+    /// すべての対象がいなくなり、`card` の効果を行わなかった（spec 4.7）。
+    TargetsLost { player: PlayerId, card: CardRef },
+    /// カードを見せた。
+    CardRevealed { player: PlayerId, card: CardRef },
+    /// 新しいカードを作った。見えないゾーンに作ったカードは `card` が空になる。
+    CardCreated {
+        player: PlayerId,
+        card: Option<CardRef>,
+        to: String,
+        cause: Option<CardRef>,
+    },
+    /// 枚数の上限のため、カードを作れなかった。`card` はカード定義の ID、`count` は作れなかった枚数。
+    CreateFailed {
+        player: PlayerId,
+        card: String,
+        count: u32,
+    },
+    /// カードに性質（タグ）を与えた。
+    TagGranted {
+        card: CardRef,
+        tag: String,
+        cause: Option<CardRef>,
+    },
+    /// カードに付いた印の数が変わった。
+    MarksChanged {
+        card: CardRef,
+        mark: String,
+        before: i64,
+        after: i64,
+        cause: Option<CardRef>,
+    },
+    /// 追加のターンを得た。
+    ExtraTurnGained { player: PlayerId },
+    /// フェーズを飛ばした。
+    PhaseSkipped { player: PlayerId, phase: String },
     /// 攻撃した。
     Attacked {
         player: PlayerId,

@@ -24,6 +24,7 @@ impl<'a> Screen<'a> {
             .into_iter()
             .flat_map(|p| listed_zones(definition, p))
             .flat_map(|(_, cards)| cards.to_vec())
+            .chain(looked_cards(&view).to_vec())
             .collect();
         Self {
             actions: game.actions(),
@@ -63,6 +64,13 @@ impl<'a> Screen<'a> {
         for p in by_side(&self.view, self.me) {
             self.side(&mut s, p);
         }
+        let looked = looked_cards(&self.view);
+        if !looked.is_empty() {
+            s += "見ているカード:\n";
+            for card in looked {
+                let _ = writeln!(s, "    {}", self.card_line(card));
+            }
+        }
         if !recent.is_empty() {
             s += "-- 直前の出来事 --\n";
             s += &self.events(recent);
@@ -100,7 +108,14 @@ impl<'a> Screen<'a> {
                 } else {
                     ""
                 };
-                let _ = writeln!(s, "    {}{mark}", self.card_line(card));
+                // これから使うカードは、選ぶ前に効果が分かるようにする
+                let text = &self.definition.cards[&card.card].text;
+                let text = if listed_when_mine(self.definition, id) && !text.is_empty() {
+                    format!(" … {text}")
+                } else {
+                    String::new()
+                };
+                let _ = writeln!(s, "    {}{mark}{text}", self.card_line(card));
             }
         }
     }
@@ -116,8 +131,22 @@ impl<'a> Screen<'a> {
             Some(base) if base != n => format!("{} {n}/{base}", value_name(id)),
             _ => format!("{} {n}", value_name(id)),
         });
-        let parts: Vec<String> = costs.chain(values).collect();
+        let tags = card.tags.iter().map(|t| self.definition.tags[t].clone());
+        let marks = card
+            .marks
+            .iter()
+            .map(|(id, n)| format!("{} {n}個", self.definition.marks[id]));
+        let parts: Vec<String> = costs.chain(values).chain(tags).chain(marks).collect();
         format!("{}（{}）", self.numbered(card.id), parts.join(" ・ "))
+    }
+
+    /// 効果を持つカードの名前。使っている途中のカードは、盤面にない。
+    fn source(&self, id: CardId) -> String {
+        let effects = &self.view.effects;
+        match effects.iter().find(|e| e.card.id == id) {
+            Some(e) => format!("「{}」", self.name(&e.card.card)),
+            None => self.numbered(id),
+        }
     }
 
     /// `[3] 見習い剣士` の形。番号を付けていないカードは、名前だけにする。
@@ -155,6 +184,21 @@ impl<'a> Screen<'a> {
                 "-- {}に移すカードを選んでください（残り {remaining} 枚） --\n",
                 self.definition.zones[to].name
             ),
+            Some(ChoiceView::Mode { card, .. }) => {
+                format!("-- {} の効果を選んでください --\n", self.source(*card))
+            }
+            Some(ChoiceView::Target { card, remaining }) => format!(
+                "-- {} の対象を選んでください（残り {remaining}） --\n",
+                self.source(*card)
+            ),
+            Some(ChoiceView::Card { card, remaining }) => format!(
+                "-- {}カードを選んでください（残り {remaining} 枚） --\n",
+                card.map_or(String::new(), |c| format!("{} の効果で、", self.source(c)))
+            ),
+            Some(ChoiceView::LookedCard { to, remaining, .. }) => format!(
+                "-- 見ているカードから、{}に移すカードを選んでください（残り {remaining} 枚） --\n",
+                self.definition.zones[to].name
+            ),
         };
         for (i, action) in self.actions.iter().enumerate() {
             let _ = writeln!(s, " {}) {}", i + 1, self.action_line(action));
@@ -173,6 +217,11 @@ impl<'a> Screen<'a> {
             Action::ChooseCard { card } => self.numbered(*card),
             Action::ChoosePlayer { player } => format!("{}（プレイヤー）", self.who(*player)),
             Action::Cancel => "やめる".into(),
+            Action::Done => "選び終える".into(),
+            Action::ChooseMode { mode } => match &self.view.choice {
+                Some(ChoiceView::Mode { modes, .. }) => modes[*mode].clone(),
+                _ => format!("効果 {}", mode + 1),
+            },
             Action::EndPhase => self
                 .definition
                 .phases
@@ -186,11 +235,13 @@ impl<'a> Screen<'a> {
 
     pub(crate) fn inspect(&self, index: usize) -> String {
         let card = &self.cards[index];
-        format!(
-            "{}\n    {}",
-            self.card_line(card),
-            self.definition.cards[&card.card].text
-        )
+        let text = &self.definition.cards[&card.card].text;
+        let text = if text.is_empty() {
+            "効果なし"
+        } else {
+            text
+        };
+        format!("{}\n    {text}", self.card_line(card))
     }
 
     pub(crate) fn log(&self, events: &[Event]) -> String {
@@ -317,6 +368,61 @@ impl<'a> Screen<'a> {
                 self.target(target)
             ),
             Event::MatchEnded { .. } => "対戦終了".into(),
+            Event::Triggered { player, card } => {
+                format!("{}の「{}」の効果", self.who(*player), self.name(&card.card))
+            }
+            Event::TargetsLost { card, .. } => format!(
+                "「{}」は対象がいなくなり、何も起きなかった",
+                self.name(&card.card)
+            ),
+            Event::CardRevealed { player, card } => format!(
+                "{}が「{}」を見せた",
+                self.who(*player),
+                self.name(&card.card)
+            ),
+            Event::CardCreated {
+                player,
+                card: c,
+                to,
+                ..
+            } => format!("{}の{}に{}ができた", self.who(*player), zone(to), card(c)),
+            Event::CreateFailed {
+                player,
+                card,
+                count,
+            } => format!(
+                "{}は「{}」を {count} 枚作れなかった",
+                self.who(*player),
+                self.name(card)
+            ),
+            Event::TagGranted { card, tag, .. } => format!(
+                "「{}」が{}を得た",
+                self.name(&card.card),
+                self.definition.tags[tag]
+            ),
+            Event::MarksChanged {
+                card,
+                mark,
+                before,
+                after,
+                ..
+            } => format!(
+                "「{}」の{} {before} → {after}",
+                self.name(&card.card),
+                self.definition.marks[mark]
+            ),
+            Event::ExtraTurnGained { player } => {
+                format!("{}が追加のターンを得た", self.who(*player))
+            }
+            Event::PhaseSkipped { player, phase } => format!(
+                "{}の{}を飛ばした",
+                self.who(*player),
+                self.definition
+                    .phases
+                    .iter()
+                    .find(|p| p.id == *phase)
+                    .map_or(phase, |p| &p.name)
+            ),
         })
     }
 
@@ -373,10 +479,21 @@ fn value_name(id: &str) -> &str {
     }
 }
 
-/// 「場に出す」を「場に出した」にする。
+/// 選んでいる途中で見ているカード。
+fn looked_cards(view: &MatchView) -> &[CardView] {
+    match &view.choice {
+        Some(ChoiceView::LookedCard { cards, .. }) => cards,
+        _ => &[],
+    }
+}
+
+/// 「場に出す」を「場に出した」、「使う」を「使った」にする。
 fn past(name: &str) -> String {
-    match name.strip_suffix('す') {
-        Some(stem) => format!("{stem}した"),
-        None => format!("{name}（実行）"),
+    if let Some(stem) = name.strip_suffix('す') {
+        format!("{stem}した")
+    } else if let Some(stem) = name.strip_suffix('う') {
+        format!("{stem}った")
+    } else {
+        format!("{name}（実行）")
     }
 }

@@ -62,7 +62,7 @@ impl<'a> Session<'a> {
     fn new_match(&mut self) -> io::Result<Exit> {
         let (definition, decks) = sample().map_err(io::Error::other)?;
         self.show(&format!(
-            "\n---- 対戦設定（Q でタイトルに戻る） ----\nルール: {}（効果のないユニットだけの仮の内容）\n対戦の種類: 人 対 AI（無作為に選ぶ AI）",
+            "\n---- 対戦設定（Q でタイトルに戻る） ----\nルール: {}（まだ「打ち消し」と応答がない、途中の内容）\n対戦の種類: 人 対 AI（無作為に選ぶ AI）",
             definition.name
         ))?;
 

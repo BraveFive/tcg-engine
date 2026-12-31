@@ -8,29 +8,21 @@
 //! | `id`・`name` | ルールの ID と表示名 |
 //! | `players` | プレイヤーの数 |
 //! | `card_types`・`card_values` | カードの種類と、数値の能力の ID の一覧 |
-//! | `health` | 省略可。ダメージで減る能力の ID |
+//! | `health` | 省略可。ダメージで減る、カードの能力の ID |
+//! | `player_health` | 省略可。効果のダメージで減る、プレイヤーの値の ID |
+//! | `tags`・`marks` | 省略可。カードの性質（タグ）と印。`{ID: {name}}` |
+//! | `play_zones` | 省略可。誘発と、場にある間だけ続く効果が働くゾーンの ID の一覧 |
 //! | `player_values` | `{ID: {name, initial, min?, max?}}`。体力やマナなど |
-//! | `zones` | `{ID: {name, visible_to, capacity?}}`。`visible_to` は `all`・`owner`・`none` |
+//! | `zones` | `{ID: {name, visible_to, capacity?, overflow?}}`。`visible_to` は `all`・`owner`・`none`。`overflow` は、空きがないときの代わりの行き先 |
 //! | `deck_zone` | 対戦の開始時に、デッキのカードを並べた順に置くゾーンの ID。先頭が一番上 |
 //! | `setup` | 省略可。開始手順の一覧。`{players, do}`。`players` は `all`（先攻から順に）・`first`・`second`、`do` は処理の一覧 |
 //! | `phases` | フェーズの一覧。`{id, name, end_name?, on_start?, on_end?, actions?, attack?}`。`actions` と `attack` がどちらもなければ、自動で次へ進む |
 //! | `actions` | 省略可。`{ID: {name, from, card_type?, pay_cost?, do}}`。`from` のゾーンのカードを使う行動 |
-//! | `attack` | 省略可。`{zone, power, target_zone?, target_player?, damage, per_turn, wait_a_turn}`。`target_player` は、攻撃で減るプレイヤーの値の ID。`damage` は `mutual`（互いに与える）か `attacker`（攻撃側だけが与える） |
+//! | `attack` | 省略可。`{zone, power, target_zone?, target_player?, damage, per_turn, wait_a_turn, guard?, haste?}`。`target_player` は、攻撃で減るプレイヤーの値の ID。`damage` は `mutual`（互いに与える）か `attacker`（攻撃側だけが与える）。`guard` のタグを持つ相手がいる間は、それ以外を攻撃できない。`haste` のタグを持つカードは、`wait_a_turn` でも出たターンから攻撃できる |
 //! | `checks` | 状態の確認の一覧。下の表 |
 //!
-//! 処理（`do`・`on_start`・`on_end` に書く）は、対象のプレイヤーに対して順に行う。
-//!
-//! | `op` | 項目 | 内容 |
-//! |------|------|------|
-//! | `add`・`set` | `value`, `amount` | プレイヤーの値を増やす（負の数で減らす）・決まった値にする |
-//! | `draw` | `from`, `to`, `count` | `from` の上から移す |
-//! | `shuffle` | `zone` | 混ぜる |
-//! | `ready` | `zone` | ゾーンのカードの、攻撃した回数を 0 に戻す |
-//! | `move_self` | `to` | 使ったカードを移す（`actions` の `do` だけ） |
-//! | `choose_and_move` | `from`, `to`, `count` | 一枚ずつ選んで移す |
-//!
-//! `amount` と `count` は、整数か、`{"value": ID}`（プレイヤーの値）・`{"cards_in": ゾーン}`（枚数）・
-//! `{"subtract": [a, b]}`（引き算）で書く。
+//! 処理（`do`・`on_start`・`on_end` に書く）は、そのプレイヤーを `you` として、上から順に行う。
+//! 書き方は [`effect`](crate::effect) にある。
 //!
 //! | `check` | 項目 | 内容 |
 //! |---------|------|------|
@@ -39,13 +31,16 @@
 //! | `lose_on_failed_draw` | `id`, `name` | カードを引けなかったプレイヤーが負ける |
 //!
 //! # カード定義の JSON
-//! `{"cards": [{id, name, type, text?, cost?, values?}]}`。`cost` は `{プレイヤーの値の ID: 量}`、`values` は `{能力の ID: 値}`。
+//! `{"cards": [{id, name, type, text?, cost?, values?, tags?, on_use?, triggers?, while_in_play?}]}`。
+//! `tags` より後ろの書き方は [`effect`](crate::effect) にある。`cost` は `{プレイヤーの値の ID: 量}`、`values` は `{能力の ID: 値}`。
 //!
 //! # デッキの JSON
 //! `{"name": 名前, "cards": [{"card": カードの ID, "count": 枚数}]}`。
 
+use crate::effect::{BlockId, Continuous, Effect, Op, Trigger};
 use crate::error::{Error, Issue, IssueKind};
 use crate::params;
+use crate::parser::Parser;
 use crate::read::{Issues, Node};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -60,9 +55,16 @@ pub struct Definition {
     pub card_values: Vec<String>,
     /// ダメージで減る能力。
     pub health: Option<String>,
+    /// 効果のダメージで減る、プレイヤーの値。
+    pub player_health: Option<String>,
+    /// 性質（タグ）の表示名。
+    pub tags: BTreeMap<String, String>,
+    /// 印の表示名。
+    pub marks: BTreeMap<String, String>,
     pub player_values: BTreeMap<String, PlayerValue>,
     pub zones: BTreeMap<String, Zone>,
     pub deck_zone: String,
+    pub play_zones: Vec<String>,
     pub phases: Vec<Phase>,
     pub actions: BTreeMap<String, CardAction>,
     pub attack: Option<AttackRule>,
@@ -87,6 +89,8 @@ pub struct Zone {
     pub name: String,
     pub visible_to: Visibility,
     pub capacity: Option<usize>,
+    /// 空きがないときの、代わりの行き先。
+    pub overflow: Option<String>,
 }
 
 /// ゾーンの中身が見える相手。
@@ -123,6 +127,10 @@ pub struct CardAction {
     pub from: String,
     pub card_type: Option<String>,
     pub pay_cost: bool,
+    /// カード定義の `on_use` を行うか。
+    pub(crate) card_effect: bool,
+    /// 使ったカードの行き先。
+    pub(crate) moves_to: Option<String>,
     pub(crate) block: BlockId,
 }
 
@@ -135,6 +143,8 @@ pub struct AttackRule {
     pub mutual: bool,
     pub per_turn: u32,
     pub wait_a_turn: bool,
+    pub guard: Option<String>,
+    pub haste: Option<String>,
 }
 
 /// カード定義。
@@ -146,54 +156,17 @@ pub struct CardDef {
     pub text: String,
     pub cost: BTreeMap<String, i64>,
     pub values: BTreeMap<String, i64>,
+    pub tags: Vec<String>,
+    pub(crate) on_use: Option<Effect>,
+    pub(crate) triggers: Vec<Trigger>,
+    pub(crate) while_in_play: Vec<Continuous>,
 }
-
-pub(crate) type BlockId = usize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SetupPlayers {
     All,
     First,
     Second,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Op {
-    Add {
-        value: String,
-        amount: Amount,
-    },
-    Set {
-        value: String,
-        amount: Amount,
-    },
-    Draw {
-        from: String,
-        to: String,
-        count: Amount,
-    },
-    Shuffle {
-        zone: String,
-    },
-    Ready {
-        zone: String,
-    },
-    MoveSelf {
-        to: String,
-    },
-    ChooseAndMove {
-        from: String,
-        to: String,
-        count: Amount,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Amount {
-    Int(i64),
-    Value(String),
-    CardsIn(String),
-    Subtract(Box<(Amount, Amount)>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,9 +200,9 @@ impl Definition {
         let cards = parse(cards, "cards", &issues);
         finish(issues, |issues| {
             let (rules, cards) = (rules?, cards?);
-            let mut d = Parser::new(issues).rules(&Node::new(&rules, "rules", issues));
-            d.cards = read_cards(&Node::new(&cards, "cards", issues), &d);
-            Some(d)
+            let rules = Node::new(&rules, "rules", issues);
+            let cards = Node::new(&cards, "cards", issues);
+            Some(Parser::new(issues, &cards).definition(&rules, &cards))
         })
     }
 }
@@ -260,331 +233,12 @@ fn finish<T>(issues: Issues, read: impl FnOnce(&Issues) -> Option<T>) -> Result<
 }
 
 /// 数値の範囲（spec 4.20）。
-fn number_range() -> (i64, i64) {
+pub(crate) fn number_range() -> (i64, i64) {
     (params::int("P-040"), params::int("P-041"))
 }
 
-fn amount_range() -> (i64, i64) {
+pub(crate) fn amount_range() -> (i64, i64) {
     (0, params::int("P-041"))
-}
-
-struct Parser<'a> {
-    issues: &'a Issues,
-    blocks: Vec<Vec<Op>>,
-    player_values: Vec<String>,
-    card_values: Vec<String>,
-    card_types: Vec<String>,
-    zones: Vec<String>,
-}
-
-impl<'a> Parser<'a> {
-    fn new(issues: &'a Issues) -> Self {
-        Self {
-            issues,
-            blocks: Vec::new(),
-            player_values: Vec::new(),
-            card_values: Vec::new(),
-            card_types: Vec::new(),
-            zones: Vec::new(),
-        }
-    }
-
-    fn rules(mut self, root: &Node) -> Definition {
-        let o = root.object();
-        // 参照の検査に使うため、名前の一覧を先に読む
-        self.card_types = o.req("card_types").strings();
-        self.card_values = o.req("card_values").strings();
-        self.player_values = o.req("player_values").keys();
-        self.zones = o.req("zones").keys();
-        let action_ids = o.opt("actions").map(|n| n.keys()).unwrap_or_default();
-
-        let players = params::int("P-002");
-        let health = o.opt("health").map(|n| n.one_of(&self.card_values));
-        let attack = o.opt("attack").map(|n| self.attack(&n));
-        if health.is_none() && attack.as_ref().is_some_and(|a| a.target_zone.is_some()) {
-            self.issues.add("rules.health", IssueKind::Missing);
-        }
-        let phases: Vec<Phase> = o
-            .req("phases")
-            .list()
-            .iter()
-            .map(|n| self.phase(n, &action_ids, attack.is_some()))
-            .collect();
-        for (i, p) in phases.iter().enumerate() {
-            if phases[..i].iter().any(|q| q.id == p.id) {
-                let value = p.id.clone();
-                self.issues.add(
-                    &format!("rules.phases[{i}].id"),
-                    IssueKind::Duplicate { value },
-                );
-            }
-        }
-        // 行動を選ぶフェーズが一つもないと、対戦が自動で進み続ける
-        if !phases.iter().any(Phase::is_interactive) {
-            self.issues.add("rules.phases", IssueKind::Empty);
-        }
-        let checks: Vec<Check> = o
-            .req("checks")
-            .list()
-            .iter()
-            .map(|n| self.check(n))
-            .collect();
-        if !checks.iter().any(|c| !matches!(c, Check::MoveCards { .. })) {
-            self.issues.add("rules.checks", IssueKind::Empty);
-        }
-
-        let d = Definition {
-            id: o.req("id").string(),
-            name: o.req("name").string(),
-            players: usize::try_from(o.req("players").int((players, players))).unwrap_or_default(),
-            health,
-            player_values: o.req("player_values").entries(player_value),
-            zones: o.req("zones").entries(zone),
-            deck_zone: o.req("deck_zone").one_of(&self.zones),
-            setup: o
-                .opt("setup")
-                .map(|n| n.list().iter().map(|n| self.setup(n)).collect())
-                .unwrap_or_default(),
-            phases,
-            actions: o
-                .opt("actions")
-                .map(|n| n.entries(|n| self.action(n)))
-                .unwrap_or_default(),
-            attack,
-            checks,
-            cards: BTreeMap::new(),
-            card_types: self.card_types,
-            card_values: self.card_values,
-            blocks: self.blocks,
-        };
-        o.no_other_fields();
-        d
-    }
-
-    fn setup(&mut self, n: &Node) -> (SetupPlayers, BlockId) {
-        let o = n.object();
-        let players = match o.req("players").choice(&["all", "first", "second"]) {
-            "first" => SetupPlayers::First,
-            "second" => SetupPlayers::Second,
-            _ => SetupPlayers::All,
-        };
-        let block = self.block(Some(o.req("do")), false);
-        o.no_other_fields();
-        (players, block)
-    }
-
-    fn phase(&mut self, n: &Node, action_ids: &[String], has_attack: bool) -> Phase {
-        let o = n.object();
-        let attack = o.opt("attack").is_some_and(|n| n.bool());
-        if attack && !has_attack {
-            self.issues.add("rules.attack", IssueKind::Missing);
-        }
-        let p = Phase {
-            id: o.req("id").string(),
-            name: o.req("name").string(),
-            end_name: o.opt("end_name").map(|n| n.string()),
-            actions: o
-                .opt("actions")
-                .map(|n| n.list().iter().map(|n| n.one_of(action_ids)).collect())
-                .unwrap_or_default(),
-            attack,
-            on_start: self.block(o.opt("on_start"), false),
-            on_end: self.block(o.opt("on_end"), false),
-        };
-        o.no_other_fields();
-        p
-    }
-
-    fn action(&mut self, n: &Node) -> CardAction {
-        let o = n.object();
-        let a = CardAction {
-            name: o.req("name").string(),
-            from: o.req("from").one_of(&self.zones),
-            card_type: o.opt("card_type").map(|n| n.one_of(&self.card_types)),
-            pay_cost: o.opt("pay_cost").is_some_and(|n| n.bool()),
-            block: self.block(Some(o.req("do")), true),
-        };
-        o.no_other_fields();
-        a
-    }
-
-    fn attack(&self, n: &Node) -> AttackRule {
-        let o = n.object();
-        let (_, max) = amount_range();
-        let a = AttackRule {
-            zone: o.req("zone").one_of(&self.zones),
-            power: o.req("power").one_of(&self.card_values),
-            target_zone: o.opt("target_zone").map(|n| n.one_of(&self.zones)),
-            target_player: o
-                .opt("target_player")
-                .map(|n| n.one_of(&self.player_values)),
-            mutual: o.req("damage").choice(&["mutual", "attacker"]) == "mutual",
-            per_turn: u32::try_from(o.req("per_turn").int((1, max))).unwrap_or_default(),
-            wait_a_turn: o.req("wait_a_turn").bool(),
-        };
-        o.no_other_fields();
-        a
-    }
-
-    fn check(&self, n: &Node) -> Check {
-        let o = n.object();
-        let c = match o
-            .req("check")
-            .choice(&["move_cards", "lose", "lose_on_failed_draw"])
-        {
-            "move_cards" => Check::MoveCards {
-                zone: o.req("zone").one_of(&self.zones),
-                value: o.req("value").one_of(&self.card_values),
-                at_most: o.req("at_most").int(number_range()),
-                to: o.req("to").one_of(&self.zones),
-            },
-            "lose" => Check::Lose {
-                value: o.req("value").one_of(&self.player_values),
-                at_most: o.req("at_most").int(number_range()),
-                id: o.req("id").string(),
-                name: o.req("name").string(),
-            },
-            _ => Check::LoseOnFailedDraw {
-                id: o.req("id").string(),
-                name: o.req("name").string(),
-            },
-        };
-        o.no_other_fields();
-        c
-    }
-
-    /// 処理の一覧を読み、番号を返す。省略されていれば空の一覧にする。
-    fn block(&mut self, n: Option<Node>, has_card: bool) -> BlockId {
-        let ops = n
-            .map(|n| n.list().iter().map(|n| self.op(n, has_card)).collect())
-            .unwrap_or_default();
-        self.blocks.push(ops);
-        self.blocks.len() - 1
-    }
-
-    fn op(&self, n: &Node, has_card: bool) -> Op {
-        let o = n.object();
-        let zone = |name| o.req(name).one_of(&self.zones);
-        let mut names = vec!["add", "set", "draw", "shuffle", "ready", "choose_and_move"];
-        if has_card {
-            names.push("move_self");
-        }
-        let op = match o.req("op").choice(&names) {
-            "add" => Op::Add {
-                value: o.req("value").one_of(&self.player_values),
-                amount: self.amount(&o.req("amount")),
-            },
-            "set" => Op::Set {
-                value: o.req("value").one_of(&self.player_values),
-                amount: self.amount(&o.req("amount")),
-            },
-            "draw" => Op::Draw {
-                from: zone("from"),
-                to: zone("to"),
-                count: self.amount(&o.req("count")),
-            },
-            "shuffle" => Op::Shuffle { zone: zone("zone") },
-            "ready" => Op::Ready { zone: zone("zone") },
-            "move_self" => Op::MoveSelf { to: zone("to") },
-            _ => Op::ChooseAndMove {
-                from: zone("from"),
-                to: zone("to"),
-                count: self.amount(&o.req("count")),
-            },
-        };
-        o.no_other_fields();
-        op
-    }
-
-    fn amount(&self, n: &Node) -> Amount {
-        if !n.is_object() {
-            return Amount::Int(n.int(number_range()));
-        }
-        let o = n.object();
-        let amount = if let Some(n) = o.opt("value") {
-            Amount::Value(n.one_of(&self.player_values))
-        } else if let Some(n) = o.opt("cards_in") {
-            Amount::CardsIn(n.one_of(&self.zones))
-        } else {
-            match o.req("subtract").list().as_slice() {
-                [a, b] => Amount::Subtract(Box::new((self.amount(a), self.amount(b)))),
-                items => {
-                    n.issue(IssueKind::OutOfRange {
-                        value: i64::try_from(items.len()).unwrap_or(i64::MAX),
-                        min: 2,
-                        max: 2,
-                    });
-                    Amount::Int(0)
-                }
-            }
-        };
-        o.no_other_fields();
-        amount
-    }
-}
-
-fn player_value(n: &Node) -> PlayerValue {
-    let o = n.object();
-    let range = number_range();
-    let min = o.opt("min").map_or(range.0, |n| n.int(range));
-    let max = o.opt("max").map_or(range.1, |n| n.int(range));
-    let v = PlayerValue {
-        name: o.req("name").string(),
-        initial: o.req("initial").int((min, max)),
-        min,
-        max,
-    };
-    o.no_other_fields();
-    v
-}
-
-fn zone(n: &Node) -> Zone {
-    let o = n.object();
-    let z = Zone {
-        name: o.req("name").string(),
-        visible_to: match o.req("visible_to").choice(&["all", "owner", "none"]) {
-            "all" => Visibility::All,
-            "owner" => Visibility::Owner,
-            _ => Visibility::None,
-        },
-        capacity: o
-            .opt("capacity")
-            .and_then(|n| usize::try_from(n.int((1, params::int("P-003")))).ok()),
-    };
-    o.no_other_fields();
-    z
-}
-
-fn read_cards(root: &Node, d: &Definition) -> BTreeMap<String, CardDef> {
-    let o = root.object();
-    let costs: Vec<String> = d.player_values.keys().cloned().collect();
-    let mut cards = BTreeMap::new();
-    for n in o.req("cards").list() {
-        let c = n.object();
-        let id = c.req("id");
-        let numbers = |name, known: &[String], range| {
-            c.opt(name)
-                .map(|n| {
-                    n.check_keys(known);
-                    n.entries(|n| n.int(range))
-                })
-                .unwrap_or_default()
-        };
-        let card = CardDef {
-            id: id.string(),
-            name: c.req("name").string(),
-            card_type: c.req("type").one_of(&d.card_types),
-            text: c.opt("text").map(|n| n.string()).unwrap_or_default(),
-            cost: numbers("cost", &costs, amount_range()),
-            values: numbers("values", &d.card_values, number_range()),
-        };
-        c.no_other_fields();
-        if let Some(old) = cards.insert(card.id.clone(), card) {
-            id.issue(IssueKind::Duplicate { value: old.id });
-        }
-    }
-    o.no_other_fields();
-    cards
 }
 
 /// デッキ。
@@ -624,6 +278,7 @@ impl Deck {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::effect::{Amount, Side};
 
     const RULES: &str = include_str!("../../../rules/sample-a/rules.json");
     const CARDS: &str = include_str!("../../../rules/sample-a/cards.json");
@@ -662,7 +317,10 @@ mod tests {
             panic!("手札の上限の処理がない");
         };
         let hand_limit = Amount::Int(params::int("P-016"));
-        let over = Amount::Subtract(Box::new((Amount::CardsIn("hand".into()), hand_limit)));
+        let over = Amount::Subtract(Box::new((
+            Amount::CardsIn("hand".into(), Side::You),
+            hand_limit,
+        )));
         assert_eq!(*count, over);
         for deck in [
             include_str!("../../../rules/sample-a/decks/attack.json"),
@@ -739,7 +397,7 @@ mod tests {
     #[test]
     fn rules_that_cannot_stop_are_rejected() {
         let rules = replaced(
-            "\"actions\": [\"play_unit\"],\n      \"attack\": true",
+            "\"actions\": [\"play_unit\", \"cast_spell\"],\n      \"attack\": true",
             "\"attack\": false",
         );
         assert_eq!(

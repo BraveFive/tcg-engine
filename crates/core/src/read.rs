@@ -62,6 +62,24 @@ impl<'a> Node<'a> {
         self.value.is_some_and(Value::is_object)
     }
 
+    pub(crate) fn is_list(&self) -> bool {
+        self.value.is_some_and(Value::is_array)
+    }
+
+    /// 決まった文字列か。違っていても誤りにしない。
+    pub(crate) fn is(&self, text: &str) -> bool {
+        self.value.is_some_and(|v| v == text)
+    }
+
+    /// 項目 `name` の一覧にある `id` を、誤りを報告せずに集める。参照の検査に使う。
+    pub(crate) fn ids(&self, name: &str) -> Vec<String> {
+        let list = self.value.and_then(|v| v.get(name)?.as_array());
+        list.into_iter()
+            .flatten()
+            .filter_map(|v| Some(v.get("id")?.as_str()?.to_owned()))
+            .collect()
+    }
+
     pub(crate) fn int(&self, (min, max): (i64, i64)) -> i64 {
         let Some(value) = self.get("integer", Value::as_i64) else {
             return 0;

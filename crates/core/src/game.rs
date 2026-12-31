@@ -1,14 +1,23 @@
 //! 対戦の進行。
+//!
+//! 行うことを `tasks` に積み、末尾から一つずつ行う。判断が必要になると止まり、行動を渡されると続きを行う。
 
+mod choose;
+mod ops;
+mod state;
+
+use self::choose::{Choice, Selecting};
+use self::state::Happened;
 use crate::action::Action;
-use crate::definition::{Amount, BlockId, Check, Deck, Definition, Op, SetupPlayers, Visibility};
+use crate::definition::{Check, Deck, Definition, SetupPlayers, Visibility};
+use crate::effect::{BlockId, Change, Until};
 use crate::error::{Error, Reason};
 use crate::event::{CardRef, Event, Target};
 use crate::ids::{CardId, PlayerId};
 use crate::params;
 use crate::rng::Rng;
-use crate::view::{CardView, ChoiceView, EndReason, MatchResult, MatchView, PlayerView, ZoneView};
-use std::collections::BTreeMap;
+use crate::view::{EffectView, EndReason, MatchResult, MatchView, PlayerView, ZoneView};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 /// 対戦の設定（spec 4.2）。
@@ -31,10 +40,28 @@ pub struct Match {
     /// 始まる前は 0。
     turn: u32,
     active: PlayerId,
+    /// 追加のターンを除いて、最後にターンを行ったプレイヤー。
+    regular: PlayerId,
+    /// これから行う追加のターン。末尾から行う。
+    extra_turns: Vec<PlayerId>,
+    /// 飛ばすフェーズ。
+    skips: Vec<(PlayerId, String)>,
+    /// 残りのフェーズを飛ばして、ターンを終える。
+    ending: bool,
     phase: usize,
     /// これから行う処理。末尾から行う。空で選択待ちでもなければ、行動を待っている。
     tasks: Vec<Task>,
     choice: Option<Choice>,
+    /// いま行っている処理。
+    context: Option<Context>,
+    /// 誘発したが、まだ対象を選んでいない効果。
+    fired: Vec<Fired>,
+    /// 対象を選び終えて、行うのを待っている誘発。先頭から行う。
+    waiting: VecDeque<Context>,
+    /// いまの処理で場を離れたカードと、場に出た順番。
+    left: Vec<(CardId, u64)>,
+    /// カードがゾーンに入るか、効果が始まるたびに増える番号。
+    clock: u64,
     result: Option<MatchResult>,
 }
 
@@ -45,8 +72,91 @@ struct Card {
     zone: String,
     /// 今のゾーンに入ったターン。
     entered: u32,
+    /// 今のゾーンに入った順番。移ると変わるため、同じカードがまだそこにあるかの確認にも使う。
+    order: u64,
+    /// 使っている途中で、どのゾーンにもない。`zone` は元のゾーン。
+    in_use: bool,
     attacks: u32,
     damage: i64,
+    changes: Vec<Applied>,
+    tags: Vec<(String, Until)>,
+    marks: BTreeMap<String, i64>,
+}
+
+/// カードにかかっている、期間のある効果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Applied {
+    order: u64,
+    value: String,
+    change: Change,
+    until: Until,
+}
+
+/// あるゾーンにある間のカード。一度移ると、同じゾーンに戻っても別のものとして扱う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CardAt {
+    id: CardId,
+    order: u64,
+}
+
+/// 選んだ対象。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Chosen {
+    Player(PlayerId),
+    Card(CardAt),
+}
+
+/// カード定義の中の効果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EffectId {
+    card: String,
+    /// `triggers` の何番目か。空なら `on_use`。
+    trigger: Option<usize>,
+}
+
+/// 処理を行うときの、指定の基準になるもの。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Context {
+    /// 処理の `you`。
+    player: PlayerId,
+    /// 処理の `self`。
+    source: Option<CardAt>,
+    /// 使ったカードで、処理の中で移るもの。
+    moves_source: bool,
+    /// 誘発のきっかけになったカード。
+    it: Option<CardAt>,
+    effect: Option<EffectId>,
+    mode: Option<usize>,
+    /// 効果の `targets` の項目ごとの、選んだ対象。
+    targets: Vec<Vec<Chosen>>,
+}
+
+impl Context {
+    fn new(player: PlayerId) -> Self {
+        Self {
+            player,
+            source: None,
+            moves_source: false,
+            it: None,
+            effect: None,
+            mode: None,
+            targets: Vec::new(),
+        }
+    }
+}
+
+/// 処理の中の指定を読むときの基準。
+#[derive(Clone, Copy)]
+struct SelfEffect<'a> {
+    context: &'a Context,
+    it: Option<CardAt>,
+}
+
+/// 誘発した効果と、そのカードが場に出た順番。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Fired {
+    since: u64,
+    context: Context,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,41 +168,35 @@ struct Player {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Task {
+    /// 処理を始める。終わったら `EndContext` に続く。
+    Start(Context, BlockId),
     /// 処理の一覧の `at` 番目から行う。
     Block {
         block: BlockId,
         at: usize,
-        player: PlayerId,
-        card: Option<CardId>,
+        it: Option<CardAt>,
     },
-    /// 状態の確認（spec 4.11）。
-    Check,
+    EndContext,
+    Ask(Choice),
+    /// 誘発した効果の対象を、先頭から順に選ぶ。
+    SelectTargets(VecDeque<Context>),
+    /// 状態の確認（spec 4.11）をしてから、待っている誘発がなくなるまで行う（spec 4.8）。
+    Settle,
     StartTurn(PlayerId),
     StartPhase(usize),
     /// 開始時の処理の後。行動を選ばないフェーズなら、終える。
     EnterPhase,
     EndPhase,
     NextPhase,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Choice {
-    Attack {
-        attacker: CardId,
-    },
-    Move {
-        player: PlayerId,
-        from: String,
-        to: String,
-        remaining: u32,
-    },
+    EndTurn,
+    NextTurn,
 }
 
 impl Match {
     /// 対戦を作り、最初に判断する場面まで進める。そこまでの出来事も返す。
     ///
     /// # Errors
-    /// デッキの数・カード・設定に誤りがあるとき。
+    /// デッキの数・カード・設定に誤りがあるとき。開始手順が、処理の上限を超えたとき。
     pub fn new(
         definition: Arc<Definition>,
         decks: &[Deck],
@@ -110,9 +214,18 @@ impl Match {
             players: Vec::new(),
             turn: 0,
             active: first,
+            regular: first,
+            extra_turns: Vec::new(),
+            skips: Vec::new(),
+            ending: false,
             phase: 0,
             tasks: Vec::new(),
             choice: None,
+            context: None,
+            fired: Vec::new(),
+            waiting: VecDeque::new(),
+            left: Vec::new(),
+            clock: 0,
             result: None,
             definition,
         };
@@ -122,33 +235,34 @@ impl Match {
 
         // 末尾から行うため、逆の順に積む
         let second = game.opponent(first);
-        let mut tasks = vec![Task::StartTurn(first), Task::Check];
+        let mut tasks = vec![Task::StartTurn(first), Task::Settle];
         for (who, block) in game.definition.setup.iter().rev() {
             let players: &[PlayerId] = match who {
                 SetupPlayers::All => &[second, first],
                 SetupPlayers::First => &[first],
                 SetupPlayers::Second => &[second],
             };
-            tasks.extend(players.iter().map(|&p| block_task(*block, p, None)));
+            tasks.extend(
+                players
+                    .iter()
+                    .map(|&p| Task::Start(Context::new(p), *block)),
+            );
         }
         game.tasks = tasks;
 
         let mut events = vec![Event::MatchStarted { first }];
-        game.run(&mut events);
+        game.run(&mut events)?;
         Ok((game, events))
     }
 
     fn add_player(&mut self, id: PlayerId, deck: &Deck) {
         let d = &self.definition;
         let start = self.cards.len();
-        self.cards.extend(deck.cards.iter().map(|card| Card {
-            definition: card.clone(),
-            owner: id,
-            zone: d.deck_zone.clone(),
-            entered: 0,
-            attacks: 0,
-            damage: 0,
-        }));
+        self.cards.extend(
+            deck.cards
+                .iter()
+                .map(|card| Card::new(card.clone(), id, &d.deck_zone, 0, 0)),
+        );
         let mut zones: BTreeMap<String, Vec<CardId>> =
             d.zones.keys().map(|z| (z.clone(), Vec::new())).collect();
         zones.insert(
@@ -185,8 +299,8 @@ impl Match {
             return None;
         }
         Some(match &self.choice {
-            Some(Choice::Move { player, .. }) => *player,
-            _ => self.active,
+            Some(choice) => self.choosing_player(choice),
+            None => self.active,
         })
     }
 
@@ -230,33 +344,26 @@ impl Match {
             .collect()
     }
 
-    /// 選択待ちの選択肢。
-    fn options(&self, choice: &Choice) -> Vec<Action> {
-        match choice {
-            Choice::Attack { .. } => {
-                let mut options = self.attack_targets();
-                options.push(Action::Cancel);
-                options
-            }
-            Choice::Move { player, from, .. } => self.players[player.0].zones[from]
-                .iter()
-                .map(|&card| Action::ChooseCard { card })
-                .collect(),
-        }
-    }
-
     fn attack_targets(&self) -> Vec<Action> {
         let Some(rule) = &self.definition.attack else {
             return Vec::new();
         };
         let player = self.opponent(self.active);
-        let mut targets = Vec::new();
-        if rule.target_player.is_some() {
-            targets.push(Action::ChoosePlayer { player });
-        }
-        if let Some(zone) = &rule.target_zone {
-            let cards = &self.players[player.0].zones[zone];
-            targets.extend(cards.iter().map(|&card| Action::ChooseCard { card }));
+        let zone = rule.target_zone.iter();
+        let cards: Vec<CardId> = zone
+            .flat_map(|zone| self.players[player.0].zones[zone].clone())
+            .collect();
+        let choose = |card| Action::ChooseCard { card };
+        let guards = cards.iter().copied().filter(|&c| {
+            let guard = rule.guard.as_ref();
+            guard.is_some_and(|tag| self.has_tag(c, tag))
+        });
+        let mut targets: Vec<Action> = guards.map(choose).collect();
+        if targets.is_empty() {
+            if rule.target_player.is_some() {
+                targets.push(Action::ChoosePlayer { player });
+            }
+            targets.extend(cards.into_iter().map(choose));
         }
         targets
     }
@@ -277,9 +384,11 @@ impl Match {
             Action::Concede | Action::EndPhase => Ok(()),
             Action::UseCard { action, card } => self.check_use_card(action, *card),
             Action::Attack { card } => self.check_attack(*card),
-            Action::ChooseCard { .. } | Action::ChoosePlayer { .. } | Action::Cancel => {
-                Err(Reason::NoChoicePending)
-            }
+            Action::ChooseCard { .. }
+            | Action::ChoosePlayer { .. }
+            | Action::ChooseMode { .. }
+            | Action::Done
+            | Action::Cancel => Err(Reason::NoChoicePending),
         }
     }
 
@@ -313,12 +422,13 @@ impl Match {
                 }
             }
         }
-        for op in &d.blocks[action.block] {
-            if let Op::MoveSelf { to } = op
-                && !self.has_space(self.active, to)
-            {
-                return Err(Reason::ZoneFull { zone: to.clone() });
-            }
+        if let Some(to) = &action.moves_to
+            && self.destination(self.active, to).is_none()
+        {
+            return Err(Reason::ZoneFull { zone: to.clone() });
+        }
+        if !self.is_effect_available(&self.use_context(id, card)) {
+            return Err(Reason::NoTarget);
         }
         Ok(())
     }
@@ -333,7 +443,8 @@ impl Match {
             return Err(Reason::WrongCard);
         }
         let attacker = self.card(card);
-        if rule.wait_a_turn && attacker.entered == self.turn {
+        let has_haste = || rule.haste.as_ref().is_some_and(|t| self.has_tag(card, t));
+        if rule.wait_a_turn && attacker.entered == self.turn && !has_haste() {
             return Err(Reason::JustEntered);
         }
         if attacker.attacks >= rule.per_turn {
@@ -348,7 +459,7 @@ impl Match {
     /// 行動を行い、起きた出来事を起きた順に返す。
     ///
     /// # Errors
-    /// 選べない行動のとき。状態と乱数は変わらない。
+    /// 選べない行動のときと、処理の上限を超えたとき（spec 4.8）。状態と乱数は変わらない。
     pub fn apply(&mut self, player: PlayerId, action: &Action) -> Result<Vec<Event>, Error> {
         let Some(decision_player) = self.decision_player() else {
             return Err(Error::MatchOver { player });
@@ -373,6 +484,7 @@ impl Match {
             });
         }
 
+        let before = self.clone();
         let mut events = Vec::new();
         match action {
             Action::Concede => {
@@ -380,20 +492,54 @@ impl Match {
                 self.finish(winner, EndReason::Concede { player }, &mut events);
             }
             Action::EndPhase => self.tasks.push(Task::EndPhase),
-            Action::Attack { card } => self.choice = Some(Choice::Attack { attacker: *card }),
-            Action::Cancel => self.choice = None,
-            Action::UseCard { action, card } => self.use_card(player, action, *card, &mut events),
-            Action::ChooseCard { .. } | Action::ChoosePlayer { .. } => {
-                self.choose(action, &mut events);
+            Action::Attack { card } => {
+                let attacker = self.at(*card);
+                self.choice = Some(Choice::Attack { attacker });
             }
+            Action::Cancel => self.choice = None,
+            Action::UseCard { action, card } => {
+                let selecting = Selecting {
+                    action: Some(action.clone()),
+                    context: self.use_context(action, *card),
+                    group: 0,
+                };
+                self.ask(Choice::Effect(selecting), &mut events);
+            }
+            Action::ChooseCard { .. }
+            | Action::ChoosePlayer { .. }
+            | Action::ChooseMode { .. }
+            | Action::Done => self.choose(action, &mut events),
         }
-        self.run(&mut events);
+        if let Err(error) = self.run(&mut events) {
+            *self = before;
+            return Err(error);
+        }
         Ok(events)
     }
 
-    fn use_card(&mut self, player: PlayerId, id: &str, card: CardId, events: &mut Vec<Event>) {
+    /// カードを使うときの、まだ何も選んでいない状態。
+    fn use_context(&self, action: &str, card: CardId) -> Context {
+        let action = &self.definition.actions[action];
+        let definition = &self.card(card).definition;
+        Context {
+            source: Some(self.at(card)),
+            moves_source: action.moves_to.is_some(),
+            effect: action.card_effect.then(|| EffectId {
+                card: definition.clone(),
+                trigger: None,
+            }),
+            ..Context::new(self.active)
+        }
+    }
+
+    /// 対象などを選び終えたカードを使う。
+    fn use_selected(&mut self, id: &str, context: Context, events: &mut Vec<Event>) {
         let definition = Arc::clone(&self.definition);
         let action = &definition.actions[id];
+        let player = context.player;
+        let Some(CardAt { id: card, .. }) = context.source else {
+            return;
+        };
         let card_ref = self.card_ref(card);
         events.push(Event::CardUsed {
             player,
@@ -406,40 +552,12 @@ impl Match {
                 self.set_value(player, value, after, Some(&card_ref), events);
             }
         }
-        self.tasks.push(Task::Check);
-        self.tasks
-            .push(block_task(action.block, player, Some(card)));
-    }
-
-    /// 選択待ちに答える。`action` は選択肢にあることを確かめてある。
-    fn choose(&mut self, action: &Action, events: &mut Vec<Event>) {
-        match self.choice.take() {
-            Some(Choice::Attack { attacker }) => self.attack(attacker, action, events),
-            Some(Choice::Move {
-                player,
-                from,
-                to,
-                remaining,
-            }) => {
-                if let Action::ChooseCard { card } = action {
-                    self.move_card(*card, &to, None, events);
-                }
-                self.ask_move(player, from, to, remaining - 1);
-            }
-            None => {}
+        self.happened(Happened::Used, card);
+        if context.moves_source {
+            self.take_in_use(card);
         }
-    }
-
-    /// 一枚ずつ選んで移す。選ぶものが残っていなければ何もしない。
-    fn ask_move(&mut self, player: PlayerId, from: String, to: String, remaining: u32) {
-        if remaining > 0 && !self.players[player.0].zones[&from].is_empty() {
-            self.choice = Some(Choice::Move {
-                player,
-                from,
-                to,
-                remaining,
-            });
-        }
+        self.tasks.push(Task::Settle);
+        self.tasks.push(Task::Start(context, action.block));
     }
 
     /// 攻撃と戦闘（spec 4.10）。
@@ -448,7 +566,8 @@ impl Match {
         let Some(rule) = &definition.attack else {
             return;
         };
-        self.cards[attacker.0 as usize].attacks += 1;
+        self.left.clear();
+        self.card_mut(attacker).attacks += 1;
         let player = self.active;
         let attacker_ref = self.card_ref(attacker);
         let power = self.card_value(attacker, &rule.power).unwrap_or(0);
@@ -457,15 +576,16 @@ impl Match {
             attacker: attacker_ref.clone(),
             target,
         };
+        self.happened(Happened::Attacks, attacker);
         match target {
             Action::ChooseCard { card } => {
                 let target_ref = self.card_ref(*card);
                 // 互いに同時に与えるため、減らす前の攻撃力を読んでおく
                 let counter = self.card_value(*card, &rule.power).unwrap_or(0);
                 events.push(attacked(Target::Card(target_ref.clone())));
-                self.damage_card(*card, power, &attacker_ref, events);
+                self.damage_card(*card, power, Some(&attacker_ref), events);
                 if rule.mutual {
-                    self.damage_card(attacker, counter, &target_ref, events);
+                    self.damage_card(attacker, counter, Some(&target_ref), events);
                 }
             }
             Action::ChoosePlayer { player: target } => {
@@ -477,7 +597,7 @@ impl Match {
             }
             _ => {}
         }
-        self.tasks.push(Task::Check);
+        self.tasks.push(Task::Settle);
     }
 
     /// 対戦の結果。終わっていなければ `None`。
@@ -510,21 +630,18 @@ impl Match {
             active_player: self.active,
             phase: self.definition.phases[self.phase].id.clone(),
             decision_player: self.decision_player(),
-            choice: self.choice.as_ref().map(|c| match c {
-                Choice::Attack { attacker } => ChoiceView::AttackTarget {
-                    attacker: *attacker,
-                },
-                Choice::Move {
-                    from,
-                    to,
-                    remaining,
-                    ..
-                } => ChoiceView::MoveCard {
-                    from: from.clone(),
-                    to: to.clone(),
-                    remaining: *remaining,
-                },
-            }),
+            choice: self.choice_view(viewer),
+            effects: self
+                .context
+                .iter()
+                .chain(&self.waiting)
+                .filter_map(|c| {
+                    Some(EffectView {
+                        player: c.player,
+                        card: self.card_view(c.source?.id),
+                    })
+                })
+                .collect(),
             players: (0..self.players.len())
                 .map(PlayerId)
                 .map(|id| PlayerView {
@@ -546,6 +663,16 @@ impl Match {
     pub fn visible_events(&self, events: &[Event], player: PlayerId) -> Vec<Event> {
         let mut events = events.to_vec();
         for event in &mut events {
+            if let Event::CardCreated {
+                player: owner,
+                card,
+                to,
+                ..
+            } = event
+                && !self.can_see(player, *owner, to)
+            {
+                *card = None;
+            }
             if let Event::CardMoved {
                 player: owner,
                 card,
@@ -579,138 +706,183 @@ impl Match {
     // ------------------------------------------------------------ 進行
 
     /// 判断が必要になるか、対戦が終わるまで、処理を進める。
-    fn run(&mut self, events: &mut Vec<Event>) {
-        while self.choice.is_none()
-            && let Some(task) = self.tasks.pop()
-        {
-            match task {
-                Task::Block {
-                    block,
-                    at,
-                    player,
-                    card,
-                } => self.run_block(block, at, player, card, events),
-                Task::Check => self.run_checks(events),
-                Task::StartTurn(player) => {
-                    self.turn += 1;
-                    self.active = player;
-                    let turn = self.turn;
-                    events.push(Event::TurnStarted { turn, player });
-                    self.tasks.push(Task::StartPhase(0));
+    fn run(&mut self, events: &mut Vec<Event>) -> Result<(), Error> {
+        let limit = params::int("P-005");
+        let mut steps = 0;
+        // 処理の上限を超えたときに知らせる、最近の処理のカード
+        let mut recent = VecDeque::new();
+        while self.choice.is_none() && self.result.is_none() {
+            let Some(task) = self.tasks.pop() else {
+                if !self.ending {
+                    break;
                 }
-                Task::StartPhase(phase) => {
-                    self.phase = phase;
-                    let player = self.active;
-                    let definition = &self.definition.phases[phase];
-                    let on_start = definition.on_start;
-                    let phase = definition.id.clone();
-                    events.push(Event::PhaseStarted { player, phase });
-                    self.tasks.push(Task::EnterPhase);
-                    self.tasks.push(Task::Check);
-                    self.tasks.push(block_task(on_start, player, None));
-                }
-                Task::EnterPhase => {
-                    if !self.definition.phases[self.phase].is_interactive() {
-                        self.tasks.push(Task::EndPhase);
+                self.tasks.push(Task::EndTurn);
+                continue;
+            };
+            if matches!(
+                task,
+                Task::Start(..) | Task::Block { .. } | Task::StartTurn(_)
+            ) {
+                steps += 1;
+                if let Task::Start(
+                    Context {
+                        source: Some(c), ..
+                    },
+                    _,
+                ) = &task
+                {
+                    recent.push_back(*c);
+                    if recent.len() > RECENT_CARDS {
+                        recent.pop_front();
                     }
                 }
-                Task::EndPhase => {
-                    let on_end = self.definition.phases[self.phase].on_end;
-                    self.tasks.push(Task::NextPhase);
-                    self.tasks.push(Task::Check);
-                    self.tasks.push(block_task(on_end, self.active, None));
-                }
-                Task::NextPhase => {
-                    let next = self.phase + 1;
-                    self.tasks.push(if next < self.definition.phases.len() {
-                        Task::StartPhase(next)
-                    } else {
-                        Task::StartTurn(self.opponent(self.active))
-                    });
+                if steps > limit {
+                    return Err(self.processing_limit(limit, &recent));
                 }
             }
+            self.run_task(task, events);
         }
+        Ok(())
     }
 
-    fn run_block(
-        &mut self,
-        block: BlockId,
-        at: usize,
-        player: PlayerId,
-        card: Option<CardId>,
-        events: &mut Vec<Event>,
-    ) {
-        let definition = Arc::clone(&self.definition);
-        let Some(op) = definition.blocks[block].get(at) else {
-            return;
-        };
-        self.tasks.push(Task::Block {
-            block,
-            at: at + 1,
-            player,
-            card,
-        });
-        let cause = card.map(|c| self.card_ref(c));
-        match op {
-            Op::Add { value, amount } => {
-                let before = self.players[player.0].values[value];
-                let after = before.saturating_add(self.amount(amount, player));
-                self.set_value(player, value, after, cause.as_ref(), events);
-            }
-            Op::Set { value, amount } => {
-                let after = self.amount(amount, player);
-                self.set_value(player, value, after, cause.as_ref(), events);
-            }
-            Op::Draw { from, to, count } => {
-                let count = self.count(count, player);
-                self.draw(player, from, to, count, cause.as_ref(), events);
-            }
-            Op::Shuffle { zone } => {
-                if let Some(cards) = self.players[player.0].zones.get_mut(zone) {
-                    self.rng.shuffle(cards);
-                }
-                let zone = zone.clone();
-                events.push(Event::ZoneShuffled { player, zone });
-            }
-            Op::Ready { zone } => {
-                for card in &self.players[player.0].zones[zone] {
-                    self.cards[card.0 as usize].attacks = 0;
-                }
-            }
-            Op::MoveSelf { to } => {
-                if let Some(card) = card {
-                    self.move_card(card, to, cause.as_ref(), events);
-                }
-            }
-            Op::ChooseAndMove { from, to, count } => {
-                let count = self.count(count, player);
-                self.ask_move(player, from.clone(), to.clone(), count);
+    fn processing_limit(&self, limit: i64, recent: &VecDeque<CardAt>) -> Error {
+        let mut cards: Vec<CardRef> = Vec::new();
+        for c in recent {
+            if !cards.iter().any(|r| r.id == c.id) {
+                cards.push(self.card_ref(c.id));
             }
         }
+        Error::ProcessingLimit { limit, cards }
     }
 
-    /// 山札が足りなければ、引ける分だけ引く（spec 4.7）。
-    fn draw(
-        &mut self,
-        player: PlayerId,
-        from: &str,
-        to: &str,
-        count: u32,
-        cause: Option<&CardRef>,
-        events: &mut Vec<Event>,
-    ) {
-        for drawn in 0..count {
-            let Some(&card) = self.players[player.0].zones[from].first() else {
-                self.players[player.0].failed_draw = true;
-                events.push(Event::DrawFailed {
-                    player,
-                    count: count - drawn,
+    fn run_task(&mut self, task: Task, events: &mut Vec<Event>) {
+        match task {
+            Task::Start(context, block) => {
+                self.tasks.push(Task::EndContext);
+                self.tasks.push(block_task(block, context.it));
+                self.context = Some(context);
+            }
+            Task::Block { block, at, it } => self.run_block(block, at, it, events),
+            Task::EndContext => self.end_context(),
+            Task::Ask(choice) => self.ask(choice, events),
+            Task::SelectTargets(mut fired) => {
+                if let Some(context) = fired.pop_front() {
+                    self.tasks.push(Task::SelectTargets(fired));
+                    if self.is_effect_available(&context) {
+                        let selecting = Selecting {
+                            action: None,
+                            context,
+                            group: 0,
+                        };
+                        self.ask(Choice::Effect(selecting), events);
+                    }
+                }
+            }
+            Task::Settle => self.settle(events),
+            Task::StartTurn(player) => {
+                self.turn += 1;
+                self.active = player;
+                let turn = self.turn;
+                events.push(Event::TurnStarted { turn, player });
+                self.tasks.push(Task::StartPhase(0));
+            }
+            Task::StartPhase(phase) => self.start_phase(phase, events),
+            Task::EnterPhase => {
+                if !self.definition.phases[self.phase].is_interactive() {
+                    self.tasks.push(Task::EndPhase);
+                }
+            }
+            Task::EndPhase => {
+                let phase = &self.definition.phases[self.phase];
+                let (id, on_end) = (phase.id.clone(), phase.on_end);
+                self.left.clear();
+                self.phase_happened(&id, false);
+                self.tasks.push(Task::NextPhase);
+                self.tasks.push(Task::Settle);
+                self.tasks
+                    .push(Task::Start(Context::new(self.active), on_end));
+            }
+            Task::NextPhase => {
+                let next = self.phase + 1;
+                let is_last = next >= self.definition.phases.len();
+                self.tasks.push(if is_last || self.ending {
+                    Task::EndTurn
+                } else {
+                    Task::StartPhase(next)
                 });
-                return;
-            };
-            if !self.move_card(card, to, cause, events) {
-                return;
             }
+            Task::EndTurn => {
+                self.tasks.clear();
+                self.expire(events);
+                self.tasks.push(Task::NextTurn);
+                self.tasks.push(Task::Settle);
+            }
+            Task::NextTurn => {
+                self.ending = false;
+                let next = self.extra_turns.pop().unwrap_or_else(|| {
+                    self.regular = self.opponent(self.regular);
+                    self.regular
+                });
+                self.tasks.push(Task::StartTurn(next));
+            }
+        }
+    }
+
+    fn start_phase(&mut self, index: usize, events: &mut Vec<Event>) {
+        self.phase = index;
+        let player = self.active;
+        let definition = &self.definition.phases[index];
+        let (on_start, phase) = (definition.on_start, definition.id.clone());
+        let skip = self
+            .skips
+            .iter()
+            .position(|(p, id)| *p == player && *id == phase);
+        if let Some(skip) = skip {
+            self.skips.remove(skip);
+            events.push(Event::PhaseSkipped { player, phase });
+            self.tasks.push(Task::NextPhase);
+            return;
+        }
+        self.left.clear();
+        self.phase_happened(&phase, true);
+        events.push(Event::PhaseStarted { player, phase });
+        self.tasks.push(Task::EnterPhase);
+        self.tasks.push(Task::Settle);
+        self.tasks.push(Task::Start(Context::new(player), on_start));
+    }
+
+    fn settle(&mut self, events: &mut Vec<Event>) {
+        self.run_checks(events);
+        if self.result.is_some() {
+            return;
+        }
+        if !self.fired.is_empty() {
+            // ターンのプレイヤーのものを先に、その中では先に場に出たカードのものを先に行う
+            let mut fired = std::mem::take(&mut self.fired);
+            fired.sort_by_key(|f| (f.context.player != self.active, f.since));
+            let fired = fired.into_iter().map(|f| f.context).collect();
+            self.tasks.push(Task::Settle);
+            self.tasks.push(Task::SelectTargets(fired));
+        } else if let Some(context) = self.waiting.pop_front() {
+            self.tasks.push(Task::Settle);
+            if self.lost_all_targets(&context) {
+                self.targets_lost(&context, events);
+            } else if let (Some(mode), Some(source)) = (self.mode(&context), context.source) {
+                events.push(Event::Triggered {
+                    player: context.player,
+                    card: self.card_ref(source.id),
+                });
+                self.tasks.push(Task::Start(context.clone(), mode.block));
+            }
+        }
+    }
+
+    fn targets_lost(&self, context: &Context, events: &mut Vec<Event>) {
+        if let Some(source) = context.source {
+            events.push(Event::TargetsLost {
+                player: context.player,
+                card: self.card_ref(source.id),
+            });
         }
     }
 
@@ -718,6 +890,7 @@ impl Match {
     fn run_checks(&mut self, events: &mut Vec<Event>) {
         let definition = Arc::clone(&self.definition);
         loop {
+            self.left.clear();
             // 当てはまるものを先にすべて集めてから、同時に処理する
             let mut moves = Vec::new();
             let mut losers: Vec<PlayerId> = Vec::new();
@@ -769,7 +942,7 @@ impl Match {
             }
             let mut moved = false;
             for (card, to) in moves {
-                moved |= self.move_card(card, to, None, events);
+                moved |= self.move_card(card, to, false, None, events);
             }
             if let Some(reason) = reason {
                 let winner = match losers.as_slice() {
@@ -792,164 +965,17 @@ impl Match {
             turns: self.turn,
         };
         self.tasks.clear();
+        self.waiting.clear();
+        self.fired.clear();
         self.choice = None;
+        self.end_context();
         self.result = Some(result.clone());
         events.push(Event::MatchEnded { result });
     }
-
-    // ------------------------------------------------------------ 値とカード
-
-    /// 二人の対戦だけを受け付けるため、相手は一人に決まる（spec 4.2）。
-    fn opponent(&self, player: PlayerId) -> PlayerId {
-        PlayerId((player.0 + 1) % self.definition.players)
-    }
-
-    fn card(&self, id: CardId) -> &Card {
-        &self.cards[id.0 as usize]
-    }
-
-    fn card_ref(&self, id: CardId) -> CardRef {
-        CardRef {
-            id,
-            card: self.card(id).definition.clone(),
-        }
-    }
-
-    fn card_view(&self, id: CardId) -> CardView {
-        let card = self.card(id);
-        CardView {
-            id,
-            card: card.definition.clone(),
-            owner: card.owner,
-            values: self.definition.cards[&card.definition]
-                .values
-                .keys()
-                .filter_map(|v| Some((v.clone(), self.card_value(id, v)?)))
-                .collect(),
-        }
-    }
-
-    /// 能力の今の値。カードがその能力を持たなければ `None`。
-    fn card_value(&self, id: CardId, value: &str) -> Option<i64> {
-        let card = self.card(id);
-        let base = *self.definition.cards[&card.definition].values.get(value)?;
-        let is_health = self.definition.health.as_deref() == Some(value);
-        Some(clamp(if is_health { base - card.damage } else { base }))
-    }
-
-    fn damage_card(&mut self, id: CardId, amount: i64, cause: &CardRef, events: &mut Vec<Event>) {
-        let definition = Arc::clone(&self.definition);
-        let Some(health) = &definition.health else {
-            return;
-        };
-        let Some(before) = self.card_value(id, health) else {
-            return;
-        };
-        let card = &mut self.cards[id.0 as usize];
-        card.damage = clamp(card.damage + amount.max(0));
-        let after = self.card_value(id, health).unwrap_or(before);
-        if after != before {
-            events.push(Event::ValueChanged {
-                target: Target::Card(self.card_ref(id)),
-                value: health.clone(),
-                before,
-                after,
-                cause: Some(cause.clone()),
-            });
-        }
-    }
-
-    /// プレイヤーの値を変える。範囲を超えた分は、範囲の端の値にする（spec 4.20）。
-    fn set_value(
-        &mut self,
-        player: PlayerId,
-        value: &str,
-        after: i64,
-        cause: Option<&CardRef>,
-        events: &mut Vec<Event>,
-    ) {
-        let limits = &self.definition.player_values[value];
-        let after = after.clamp(limits.min, limits.max);
-        let before = self.players[player.0]
-            .values
-            .insert(value.to_owned(), after)
-            .unwrap_or(after);
-        if after != before {
-            events.push(Event::ValueChanged {
-                target: Target::Player(player),
-                value: value.to_owned(),
-                before,
-                after,
-                cause: cause.cloned(),
-            });
-        }
-    }
-
-    fn amount(&self, amount: &Amount, player: PlayerId) -> i64 {
-        let p = &self.players[player.0];
-        clamp(match amount {
-            Amount::Int(n) => *n,
-            Amount::Value(value) => p.values[value],
-            Amount::CardsIn(zone) => i64::try_from(p.zones[zone].len()).unwrap_or(i64::MAX),
-            Amount::Subtract(ab) => self.amount(&ab.0, player) - self.amount(&ab.1, player),
-        })
-    }
-
-    /// 枚数。0 より小さければ 0 として扱う（spec 4.20）。
-    fn count(&self, amount: &Amount, player: PlayerId) -> u32 {
-        u32::try_from(self.amount(amount, player)).unwrap_or(0)
-    }
-
-    fn has_space(&self, player: PlayerId, zone: &str) -> bool {
-        let count = self.players[player.0].zones[zone].len();
-        self.definition.zones[zone]
-            .capacity
-            .is_none_or(|capacity| count < capacity)
-    }
-
-    /// カードを持ち主のゾーンに移す。空きがなければ移さず、`false` を返す（spec 4.3）。
-    fn move_card(
-        &mut self,
-        id: CardId,
-        to: &str,
-        cause: Option<&CardRef>,
-        events: &mut Vec<Event>,
-    ) -> bool {
-        let card = Some(self.card_ref(id));
-        let player = self.card(id).owner;
-        let from = self.card(id).zone.clone();
-        let to = to.to_owned();
-        if !self.has_space(player, &to) {
-            events.push(Event::MoveFailed {
-                player,
-                card,
-                from,
-                to,
-            });
-            return false;
-        }
-        let zones = &mut self.players[player.0].zones;
-        if let Some(cards) = zones.get_mut(&from) {
-            cards.retain(|c| *c != id);
-        }
-        if let Some(cards) = zones.get_mut(&to) {
-            cards.push(id);
-        }
-        let state = &mut self.cards[id.0 as usize];
-        state.zone.clone_from(&to);
-        state.entered = self.turn;
-        state.attacks = 0;
-        state.damage = 0;
-        events.push(Event::CardMoved {
-            player,
-            card,
-            from,
-            to,
-            cause: cause.cloned(),
-        });
-        true
-    }
 }
+
+/// 処理の上限を超えたときに、いくつ前までの処理のカードを知らせるか。
+const RECENT_CARDS: usize = 100;
 
 fn check_settings(d: &Definition, decks: &[Deck], config: &MatchConfig) -> Result<(), Error> {
     if decks.len() != d.players {
@@ -991,13 +1017,8 @@ fn check_settings(d: &Definition, decks: &[Deck], config: &MatchConfig) -> Resul
     Ok(())
 }
 
-fn block_task(block: BlockId, player: PlayerId, card: Option<CardId>) -> Task {
-    Task::Block {
-        block,
-        at: 0,
-        player,
-        card,
-    }
+fn block_task(block: BlockId, it: Option<CardAt>) -> Task {
+    Task::Block { block, at: 0, it }
 }
 
 fn card_id(index: usize) -> CardId {
