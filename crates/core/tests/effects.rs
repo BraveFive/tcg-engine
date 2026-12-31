@@ -517,6 +517,17 @@ fn looking_without_up_to_must_take_all() {
 }
 
 #[test]
+fn looking_ends_at_the_count() {
+    let ops = json!([{"op": "look_and_move", "from": "deck", "look": 3, "to": "hand", "count": 1}]);
+    let mut game = start(&[simple(&ops)], [&["S"], &[]]);
+    let deck = zone(&game, P0, "deck");
+    play(&mut game, "S");
+    choose(&mut game, deck[2]);
+    assert_eq!(game.state().choice, None);
+    assert_eq!(zone(&game, P0, "hand"), [deck[2]]);
+}
+
+#[test]
 fn choosing_in_the_middle_of_an_effect() {
     let ops = json!([
         {"op": "choose", "player": "opponent", "cards": {"zone": "field"}, "count": 2,
@@ -592,14 +603,37 @@ fn targets_are_chosen_group_by_group() {
     // 別の項目では、同じカードも選べる
     assert_eq!(game.state().choice, target(1));
     assert!(!game.actions().contains(&Action::Done));
+    assert!(game.actions().contains(&Action::ChooseCard { card: a }));
     let mut cancelled = game.clone();
     act(&mut cancelled, &Action::Cancel);
     assert_eq!(cancelled, before);
-    choose(&mut game, a);
+    choose(&mut game, b);
     assert_eq!(find(&game, a).values["health"], 3);
-    assert_eq!(find(&game, a).marks["m"], 1);
+    assert!(find(&game, a).marks.is_empty());
     assert_eq!(find(&game, b).values["health"], 5);
+    assert_eq!(find(&game, b).marks["m"], 1);
     assert_eq!(value(&game, P1, "life"), 20);
+}
+
+/// 一度場を離れたカードは、戻ってきても対象ではない（spec 4.3）。
+#[test]
+fn a_card_that_came_back_is_no_longer_a_target() {
+    let on_use = json!({"targets": [{"cards": {"zone": "field"}, "count": 2}], "do": [
+        {"op": "choose", "cards": "targets", "count": 1, "do": [
+            {"op": "move", "cards": "it", "to": "hand"},
+            {"op": "move", "cards": "it", "to": "field"}
+        ]},
+        {"op": "damage", "to": "targets", "amount": 1}
+    ]});
+    let mut game = start(&[spell("S", &on_use)], [&["U", "U", "S"], &[]]);
+    let a = play(&mut game, "U").0;
+    let b = play(&mut game, "U").0;
+    play(&mut game, "S");
+    choose(&mut game, a);
+    choose(&mut game, b);
+    choose(&mut game, a);
+    assert_eq!(find(&game, a).values["health"], 5);
+    assert_eq!(find(&game, b).values["health"], 4);
 }
 
 #[test]
@@ -728,6 +762,18 @@ fn triggers_check_who_and_what() {
         play(&mut game, "F");
         end(&mut game);
         play(&mut game, "U");
+        assert_eq!(value(&game, P0, "gem"), expected, "{when}");
+    }
+}
+
+#[test]
+fn using_and_moving_are_different() {
+    let draw = simple(&json!([{"op": "draw", "from": "deck", "to": "hand", "count": 2}]));
+    for (when, expected) in [("used", 1), ("moved", 3)] {
+        let w = watcher("W", &json!({"when": when, "who": "others"}), 1);
+        let mut game = start(&[w, draw.clone()], [&["W", "S"], &[]]);
+        play(&mut game, "W");
+        play(&mut game, "S");
         assert_eq!(value(&game, P0, "gem"), expected, "{when}");
     }
 }
@@ -922,4 +968,79 @@ fn a_card_can_stay_where_it_is() {
         0,
         "移るカードは、処理の間は手札にない"
     );
+}
+
+// ---------------------------------------------------------------- 定義の誤り
+
+fn issues(rules: &Value, card: &Value) -> Vec<String> {
+    let cards = json!({"cards": [card]}).to_string();
+    match Definition::from_json(&rules.to_string(), &cards) {
+        Ok(_) => Vec::new(),
+        Err(Error::InvalidDefinition { issues }) => issues.into_iter().map(|i| i.path).collect(),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// カードや対象の指定は、それがあるところだけで書ける。
+#[test]
+fn references_need_something_to_refer_to() {
+    let mark = |cards: Value| json!({"op": "mark", "cards": cards, "mark": "m", "amount": 1});
+    let add = |player: &str| json!({"op": "add", "player": player, "value": "gem", "amount": 1});
+    let target = json!([{"cards": {"zone": "field"}}]);
+    let used = |targets: &Value, op: Value| spell("S", &json!({"targets": targets, "do": [op]}));
+    let trigger = |op: Value| unit("A", &json!({"triggers": [{"when": "used", "do": [op]}]}));
+    let none = json!([]);
+    for (card, ok) in [
+        (used(&none, mark(json!("self"))), true),
+        (used(&none, mark(json!("it"))), false),
+        (used(&none, mark(json!("targets"))), false),
+        (used(&none, mark(json!({"targets": 0}))), false),
+        (used(&target, mark(json!("targets"))), true),
+        (used(&target, mark(json!({"targets": 0}))), true),
+        (used(&target, mark(json!({"targets": 1}))), false),
+        (used(&none, add("self")), false),
+        (trigger(mark(json!("it"))), true),
+        (trigger(add("it")), false),
+    ] {
+        assert_eq!(issues(&rules(), &card).is_empty(), ok, "{card}");
+    }
+
+    let plain = unit("A", &json!({}));
+    let all = json!({"zone": "field", "other": true});
+    let nested =
+        json!({"op": "if", "condition": {"equal": [1, 1]}, "then": [{"op": "card_effect"}]});
+    for (op, in_phase, in_action) in [
+        (mark(json!("self")), false, true),
+        (mark(all), false, true),
+        (nested, false, false),
+        (json!({"op": "card_effect"}), false, true),
+        (gem(1), true, true),
+    ] {
+        let mut r = rules();
+        r["phases"][0]["on_start"] = json!([op]);
+        assert_eq!(issues(&r, &plain).is_empty(), in_phase, "{op}");
+        let mut r = rules();
+        r["actions"]["play"]["do"]
+            .as_array_mut()
+            .unwrap()
+            .push(op.clone());
+        assert_eq!(issues(&r, &plain).is_empty(), in_action, "{op}");
+    }
+}
+
+/// 書いても働かない効果は、誤りとして報告する。
+#[test]
+fn effects_that_never_work_are_reported() {
+    let mut r = rules();
+    r.as_object_mut().unwrap().remove("play_zones");
+    let used = simple(&json!([gem(1)]));
+    assert!(issues(&r, &used).is_empty());
+    let triggers = json!({"triggers": [{"when": "attacks", "do": [gem(1)]}]});
+    let gives = json!({"while_in_play": [{"cards": "self", "tag": "fire"}]});
+    for rest in [triggers, gives] {
+        assert_eq!(issues(&r, &unit("A", &rest)), ["rules.play_zones"]);
+    }
+    let mut r = rules();
+    r["actions"]["cast"]["do"] = json!([{"op": "move_self", "to": "discard"}]);
+    assert_eq!(issues(&r, &used), ["rules.actions"]);
 }
