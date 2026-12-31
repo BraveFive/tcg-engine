@@ -1,11 +1,92 @@
 {
   "cards": [
-    {"id": "MA-01", "name": "見習い剣士", "type": "unit", "text": "効果なし", "cost": {"mana": 1}, "values": {"attack": 2, "health": 1}},
-    {"id": "MA-02", "name": "城壁の番人", "type": "unit", "text": "効果なし", "cost": {"mana": 2}, "values": {"attack": 1, "health": 4}},
-    {"id": "MA-03", "name": "早駆けの騎兵", "type": "unit", "text": "効果なし", "cost": {"mana": 3}, "values": {"attack": 3, "health": 2}},
-    {"id": "MA-04", "name": "旗手", "type": "unit", "text": "効果なし", "cost": {"mana": 3}, "values": {"attack": 2, "health": 3}},
-    {"id": "MA-05", "name": "学びの書記", "type": "unit", "text": "効果なし", "cost": {"mana": 2}, "values": {"attack": 1, "health": 2}},
-    {"id": "MA-06", "name": "墓守", "type": "unit", "text": "効果なし", "cost": {"mana": 3}, "values": {"attack": 2, "health": 2}},
-    {"id": "MA-07", "name": "岩の巨人", "type": "unit", "text": "効果なし", "cost": {"mana": 6}, "values": {"attack": 6, "health": 6}}
+    {
+      "id": "MA-01", "name": "見習い剣士", "type": "unit", "text": "効果なし",
+      "cost": { "mana": 1 }, "values": { "attack": 2, "health": 1 }
+    },
+    {
+      "id": "MA-02", "name": "城壁の番人", "type": "unit",
+      "text": "守護（相手は、守護を持つユニットがいる間、それ以外を攻撃できない）",
+      "cost": { "mana": 2 }, "values": { "attack": 1, "health": 4 },
+      "tags": ["guard"]
+    },
+    {
+      "id": "MA-03", "name": "早駆けの騎兵", "type": "unit",
+      "text": "速攻（場に出たターンから攻撃できる）",
+      "cost": { "mana": 3 }, "values": { "attack": 3, "health": 2 },
+      "tags": ["haste"]
+    },
+    {
+      "id": "MA-04", "name": "旗手", "type": "unit",
+      "text": "場にある間、ほかの味方ユニットの攻撃力 +1",
+      "cost": { "mana": 3 }, "values": { "attack": 2, "health": 3 },
+      "while_in_play": [
+        { "cards": { "zone": "field", "of": "you", "type": "unit", "other": true }, "value": "attack", "add": 1 }
+      ]
+    },
+    {
+      "id": "MA-05", "name": "学びの書記", "type": "unit",
+      "text": "場に出たとき、1 枚引く",
+      "cost": { "mana": 2 }, "values": { "attack": 1, "health": 2 },
+      "triggers": [
+        { "when": "moved", "to": "field", "do": [{ "op": "draw", "from": "deck", "to": "hand", "count": 1 }] }
+      ]
+    },
+    {
+      "id": "MA-06", "name": "墓守", "type": "unit",
+      "text": "倒れたとき、相手プレイヤーに 2 ダメージ",
+      "cost": { "mana": 3 }, "values": { "attack": 2, "health": 2 },
+      "triggers": [
+        {
+          "when": "moved", "from": "field", "to": "discard",
+          "do": [{ "op": "damage", "to": "opponent", "amount": 2 }]
+        }
+      ]
+    },
+    {
+      "id": "MA-07", "name": "岩の巨人", "type": "unit", "text": "効果なし",
+      "cost": { "mana": 6 }, "values": { "attack": 6, "health": 6 }
+    },
+    {
+      "id": "MA-08", "name": "火花", "type": "spell",
+      "text": "ユニットかプレイヤーを一つ選び、2 ダメージ",
+      "cost": { "mana": 1 },
+      "on_use": {
+        "targets": [{ "cards": { "zone": "field", "type": "unit" }, "players": "all" }],
+        "do": [{ "op": "damage", "to": "targets", "amount": 2 }]
+      }
+    },
+    {
+      "id": "MA-10", "name": "鼓舞", "type": "spell",
+      "text": "味方ユニット 1 体の攻撃力を、ターンの終わりまで +2",
+      "cost": { "mana": 1 },
+      "on_use": {
+        "targets": [{ "cards": { "zone": "field", "of": "you", "type": "unit" } }],
+        "do": [{ "op": "modify", "cards": "targets", "value": "attack", "add": 2, "until": "end_of_turn" }]
+      }
+    },
+    {
+      "id": "MA-11", "name": "大掃除", "type": "spell",
+      "text": "すべてのユニットに 3 ダメージ",
+      "cost": { "mana": 5 },
+      "on_use": {
+        "do": [{ "op": "damage", "to": { "zone": "field", "type": "unit" }, "amount": 3 }]
+      }
+    },
+    {
+      "id": "MA-12", "name": "選択の巻物", "type": "spell",
+      "text": "「2 枚引く」か「ユニット 1 体に 3 ダメージ」を選ぶ",
+      "cost": { "mana": 3 },
+      "on_use": {
+        "modes": [
+          { "name": "2 枚引く", "do": [{ "op": "draw", "from": "deck", "to": "hand", "count": 2 }] },
+          {
+            "name": "ユニット 1 体に 3 ダメージ",
+            "targets": [{ "cards": { "zone": "field", "type": "unit" } }],
+            "do": [{ "op": "damage", "to": "targets", "amount": 3 }]
+          }
+        ]
+      }
+    }
   ]
 }
