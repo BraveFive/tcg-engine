@@ -1060,3 +1060,22 @@ fn effects_that_never_work_are_reported() {
     r["actions"]["cast"]["do"] = json!([{"op": "move_self", "to": "discard"}]);
     assert_eq!(issues(&r, &used), ["rules.actions"]);
 }
+
+#[test]
+fn zero_damage_is_not_damage() {
+    let w = watcher("W", &json!({"when": "damaged"}), 1);
+    for (amount, expected) in [(0, 0), (1, 1)] {
+        let ops = json!([{"op": "damage", "to": {"zone": "field"}, "amount": amount}]);
+        let (game, ..) = cast(&ops, std::slice::from_ref(&w), &["W"]);
+        assert_eq!(value(&game, P0, "gem"), expected);
+    }
+}
+
+/// 空きのないゾーンの中でも、並べ替えはできる。
+#[test]
+fn cards_can_be_reordered_in_a_full_zone() {
+    let ops = json!([{"op": "move", "cards": {"zone": "field", "tag": "fire"}, "to": "field", "position": "top"}]);
+    let fire = unit("F", &json!({"tags": ["fire"]}));
+    let (game, units, _) = cast(&ops, &[fire], &["U", "U", "F"]);
+    assert_eq!(zone(&game, P0, "field"), [units[2], units[0], units[1]]);
+}
