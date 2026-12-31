@@ -1,0 +1,11 @@
+{
+  "cards": [
+    {"id": "MA-01", "name": "見習い剣士", "type": "unit", "text": "効果なし", "cost": {"mana": 1}, "values": {"attack": 2, "health": 1}},
+    {"id": "MA-02", "name": "城壁の番人", "type": "unit", "text": "効果なし", "cost": {"mana": 2}, "values": {"attack": 1, "health": 4}},
+    {"id": "MA-03", "name": "早駆けの騎兵", "type": "unit", "text": "効果なし", "cost": {"mana": 3}, "values": {"attack": 3, "health": 2}},
+    {"id": "MA-04", "name": "旗手", "type": "unit", "text": "効果なし", "cost": {"mana": 3}, "values": {"attack": 2, "health": 3}},
+    {"id": "MA-05", "name": "学びの書記", "type": "unit", "text": "効果なし", "cost": {"mana": 2}, "values": {"attack": 1, "health": 2}},
+    {"id": "MA-06", "name": "墓守", "type": "unit", "text": "効果なし", "cost": {"mana": 3}, "values": {"attack": 2, "health": 2}},
+    {"id": "MA-07", "name": "岩の巨人", "type": "unit", "text": "効果なし", "cost": {"mana": 6}, "values": {"attack": 6, "health": 6}}
+  ]
+}

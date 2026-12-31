@@ -1,0 +1,79 @@
+{
+  "id": "sample-a",
+  "name": "見本ルール A",
+  "players": 2,
+  "card_types": ["unit"],
+  "card_values": ["attack", "health"],
+  "health": "health",
+  "player_values": {
+    "life": { "name": "体力", "initial": 20 },
+    "mana": { "name": "マナ", "initial": 0, "min": 0, "max": 10 },
+    "max_mana": { "name": "最大マナ", "initial": 0, "min": 0, "max": 10 }
+  },
+  "zones": {
+    "deck": { "name": "山札", "visible_to": "none" },
+    "hand": { "name": "手札", "visible_to": "owner" },
+    "field": { "name": "場", "visible_to": "all", "capacity": 6 },
+    "discard": { "name": "捨て札", "visible_to": "all" }
+  },
+  "deck_zone": "deck",
+  "setup": [
+    { "players": "all", "do": [{ "op": "shuffle", "zone": "deck" }] },
+    { "players": "all", "do": [{ "op": "draw", "from": "deck", "to": "hand", "count": 4 }] },
+    { "players": "second", "do": [{ "op": "draw", "from": "deck", "to": "hand", "count": 1 }] }
+  ],
+  "phases": [
+    {
+      "id": "start",
+      "name": "開始",
+      "on_start": [
+        { "op": "add", "value": "max_mana", "amount": 1 },
+        { "op": "set", "value": "mana", "amount": { "value": "max_mana" } },
+        { "op": "ready", "zone": "field" },
+        { "op": "draw", "from": "deck", "to": "hand", "count": 1 }
+      ]
+    },
+    {
+      "id": "main",
+      "name": "メイン",
+      "end_name": "ターンを終える",
+      "actions": ["play_unit"],
+      "attack": true
+    },
+    {
+      "id": "end",
+      "name": "終了",
+      "on_start": [
+        {
+          "op": "choose_and_move",
+          "from": "hand",
+          "to": "discard",
+          "count": { "subtract": [{ "cards_in": "hand" }, 8] }
+        }
+      ]
+    }
+  ],
+  "actions": {
+    "play_unit": {
+      "name": "場に出す",
+      "from": "hand",
+      "card_type": "unit",
+      "pay_cost": true,
+      "do": [{ "op": "move_self", "to": "field" }]
+    }
+  },
+  "attack": {
+    "zone": "field",
+    "power": "attack",
+    "target_zone": "field",
+    "target_player": "life",
+    "damage": "mutual",
+    "per_turn": 1,
+    "wait_a_turn": true
+  },
+  "checks": [
+    { "check": "move_cards", "zone": "field", "value": "health", "at_most": 0, "to": "discard" },
+    { "check": "lose", "value": "life", "at_most": 0, "id": "life_zero", "name": "体力切れ" },
+    { "check": "lose_on_failed_draw", "id": "deck_out", "name": "山札切れ" }
+  ]
+}
