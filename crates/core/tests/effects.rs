@@ -342,6 +342,20 @@ fn later_replacements_win() {
     assert_eq!(find(&game, units[0]).values["attack"], 6);
 }
 
+/// 後から始まった置き換えが、場にある間の置き換えより優先される。
+#[test]
+fn replacements_are_ordered_with_continuous_ones() {
+    let field = json!({"zone": "field"});
+    let gives = json!([{"cards": field, "value": "attack", "set": 7}]);
+    let l = unit("L", &json!({"while_in_play": gives}));
+    let modify =
+        json!([{"op": "modify", "cards": field, "value": "attack", "set": 4, "until": "leaves"}]);
+    let (game, units, _) = cast(&modify, &[l], &["U", "L"]);
+    assert_eq!(find(&game, units[0]).values["attack"], 4);
+    let other = find(&game, units[1]).values["attack"];
+    assert_eq!(other, 4);
+}
+
 #[test]
 fn moving_to_the_top_and_revealing() {
     let field = json!({"zone": "field"});
@@ -365,7 +379,9 @@ fn moving_to_the_top_and_revealing() {
 fn full_zones_send_cards_elsewhere() {
     // 場は 3 枚まで。あふれたカードは捨て札へ
     let make = |to: &str, n: i64| json!([{"op": "create", "card": "U", "to": to, "count": n}]);
-    let (game, _, _) = cast(&make("field", 4), &[], &["U"]);
+    let (game, _, events) = cast(&make("field", 4), &[], &["U"]);
+    let missing = |e: &Event| matches!(e, Event::CreateFailed { .. });
+    assert!(!events.iter().any(missing));
     assert_eq!(cards(&game, P0, "field").len(), 3);
     assert_eq!(cards(&game, P0, "discard").len(), 3, "作った 2 枚と呪文");
 
