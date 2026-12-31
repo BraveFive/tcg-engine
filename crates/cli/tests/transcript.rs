@@ -5,8 +5,8 @@
 
 use std::path::Path;
 
-/// 種 5・攻めのデッキ同士・先攻あなたで、勝つまで遊ぶ。
-const WIN: &str = "1 1 1 2 5 1 1 1 6 1 1 1 6 1 1 1 1 5 1 5 1 1 1 6 1 6 1 1 1 6 1 6 1 6 1";
+/// 種 51・攻めのデッキ同士・先攻あなたで、勝つまで遊ぶ。選択の巻物の対象を選ぶ途中で、一度やめる。
+const WIN: &str = "1 1 1 2 51 1 1 1 6 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 7 2 3 7 2 1 1 1 1 1";
 
 fn run(inputs: &[&str], auto_seed: u32) -> String {
     let input = inputs.join("\n") + "\n";
@@ -56,8 +56,8 @@ fn leaving_and_losing() {
     assert_eq!(count(&screen, title), 1);
     assert_eq!(count(&screen, "終了します。"), 1);
 
-    // 種を空欄にすると、渡した種を使う。種 5・先攻あなたの最初の画面では、2 が投了になる
-    let screen = run(&["1", "1", "1", "2", "", "2", ""], 5);
+    // 種を空欄にすると、渡した種を使う。種 5・先攻あなたの最初の画面では、3 が投了になる
+    let screen = run(&["1", "1", "1", "2", "", "3", ""], 5);
     assert!(screen.contains("相手の勝ち\n理由: 投了\nターンの数: 1\n乱数の種: 5\n"));
     assert_eq!(count(&screen, title), 2);
 }
