@@ -388,6 +388,12 @@ class TraceMode(unittest.TestCase):
         self.assertIn("AC-4.1-01 のテストが失敗している", out)
         self.assertIn("AC-4.1-01 が確認されていない", out)
 
+    def test_lowercase_ac_test_name(self):
+        r = Repo(self.tmp.name)
+        r.write("build/report.xml", JUNIT.format(fail="/>\n").replace("test_AC_", "ac_"))
+        rc, out = r.lint("--trace")
+        self.assertEqual(rc, 0, out)
+
     def test_ac_verified_by_human_item(self):
         r = Repo(self.tmp.name)
         r.write("build/report.xml", JUNIT.format(fail="/>\n").replace("test_AC_4_1_01_jump_height", "test_other"))

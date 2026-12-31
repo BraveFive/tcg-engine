@@ -1,0 +1,12 @@
+{
+  "name": "攻めのデッキ",
+  "cards": [
+    { "card": "MA-01", "count": 6 },
+    { "card": "MA-02", "count": 3 },
+    { "card": "MA-03", "count": 6 },
+    { "card": "MA-04", "count": 6 },
+    { "card": "MA-05", "count": 3 },
+    { "card": "MA-06", "count": 3 },
+    { "card": "MA-07", "count": 3 }
+  ]
+}

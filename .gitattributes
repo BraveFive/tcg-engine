@@ -11,3 +11,5 @@
 *.toml text eol=lf
 *.json text eol=lf
 Cargo.lock text eol=lf
+# 画面の正解も、改行を LF にそろえる
+crates/cli/tests/transcript.txt text eol=lf
