@@ -397,7 +397,7 @@ mod tests {
     #[test]
     fn rules_that_cannot_stop_are_rejected() {
         let rules = replaced(
-            "\"actions\": [\"play_unit\"],\n      \"attack\": true",
+            "\"actions\": [\"play_unit\", \"cast_spell\"],\n      \"attack\": true",
             "\"attack\": false",
         );
         assert_eq!(

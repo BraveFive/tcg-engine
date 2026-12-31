@@ -5,10 +5,16 @@
 mod battle;
 #[path = "core/common.rs"]
 mod common;
+#[path = "core/continuous.rs"]
+mod continuous;
+#[path = "core/effects.rs"]
+mod effects;
 #[path = "core/progress.rs"]
 mod progress;
 #[path = "core/sample_a.rs"]
 mod sample_a;
+#[path = "core/triggers.rs"]
+mod triggers;
 
 /// 雛形が動くことの確認。パラメータのファイルを読み込める。
 #[test]
