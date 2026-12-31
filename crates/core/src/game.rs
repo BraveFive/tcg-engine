@@ -1,7 +1,8 @@
 //! 対戦の進行。
 
 use crate::action::Action;
-use crate::definition::{Amount, BlockId, Check, Deck, Definition, Op, SetupPlayers, Visibility};
+use crate::definition::{Check, Deck, Definition, SetupPlayers, Visibility};
+use crate::effect::{Amount, BlockId, Op};
 use crate::error::{Error, Reason};
 use crate::event::{CardRef, Event, Target};
 use crate::ids::{CardId, PlayerId};
@@ -277,9 +278,11 @@ impl Match {
             Action::Concede | Action::EndPhase => Ok(()),
             Action::UseCard { action, card } => self.check_use_card(action, *card),
             Action::Attack { card } => self.check_attack(*card),
-            Action::ChooseCard { .. } | Action::ChoosePlayer { .. } | Action::Cancel => {
-                Err(Reason::NoChoicePending)
-            }
+            Action::ChooseCard { .. }
+            | Action::ChoosePlayer { .. }
+            | Action::Cancel
+            | Action::Done
+            | Action::ChooseMode { .. } => Err(Reason::NoChoicePending),
         }
     }
 
@@ -383,7 +386,10 @@ impl Match {
             Action::Attack { card } => self.choice = Some(Choice::Attack { attacker: *card }),
             Action::Cancel => self.choice = None,
             Action::UseCard { action, card } => self.use_card(player, action, *card, &mut events),
-            Action::ChooseCard { .. } | Action::ChoosePlayer { .. } => {
+            Action::ChooseCard { .. }
+            | Action::ChoosePlayer { .. }
+            | Action::Done
+            | Action::ChooseMode { .. } => {
                 self.choose(action, &mut events);
             }
         }
@@ -525,6 +531,7 @@ impl Match {
                     remaining: *remaining,
                 },
             }),
+            effects: Vec::new(),
             players: (0..self.players.len())
                 .map(PlayerId)
                 .map(|id| PlayerView {
@@ -652,27 +659,29 @@ impl Match {
         });
         let cause = card.map(|c| self.card_ref(c));
         match op {
-            Op::Add { value, amount } => {
+            Op::Add { value, amount, .. } => {
                 let before = self.players[player.0].values[value];
                 let after = before.saturating_add(self.amount(amount, player));
                 self.set_value(player, value, after, cause.as_ref(), events);
             }
-            Op::Set { value, amount } => {
+            Op::Set { value, amount, .. } => {
                 let after = self.amount(amount, player);
                 self.set_value(player, value, after, cause.as_ref(), events);
             }
-            Op::Draw { from, to, count } => {
+            Op::Draw {
+                from, to, count, ..
+            } => {
                 let count = self.count(count, player);
                 self.draw(player, from, to, count, cause.as_ref(), events);
             }
-            Op::Shuffle { zone } => {
+            Op::Shuffle { zone, .. } => {
                 if let Some(cards) = self.players[player.0].zones.get_mut(zone) {
                     self.rng.shuffle(cards);
                 }
                 let zone = zone.clone();
                 events.push(Event::ZoneShuffled { player, zone });
             }
-            Op::Ready { zone } => {
+            Op::Ready { zone, .. } => {
                 for card in &self.players[player.0].zones[zone] {
                     self.cards[card.0 as usize].attacks = 0;
                 }
@@ -682,10 +691,13 @@ impl Match {
                     self.move_card(card, to, cause.as_ref(), events);
                 }
             }
-            Op::ChooseAndMove { from, to, count } => {
+            Op::ChooseAndMove {
+                from, to, count, ..
+            } => {
                 let count = self.count(count, player);
                 self.ask_move(player, from.clone(), to.clone(), count);
             }
+            _ => {}
         }
     }
 
@@ -821,6 +833,8 @@ impl Match {
             id,
             card: card.definition.clone(),
             owner: card.owner,
+            tags: Default::default(),
+            marks: Default::default(),
             values: self.definition.cards[&card.definition]
                 .values
                 .keys()
@@ -889,9 +903,10 @@ impl Match {
         let p = &self.players[player.0];
         clamp(match amount {
             Amount::Int(n) => *n,
-            Amount::Value(value) => p.values[value],
-            Amount::CardsIn(zone) => i64::try_from(p.zones[zone].len()).unwrap_or(i64::MAX),
+            Amount::Value(value, _) => p.values[value],
+            Amount::CardsIn(zone, _) => i64::try_from(p.zones[zone].len()).unwrap_or(i64::MAX),
             Amount::Subtract(ab) => self.amount(&ab.0, player) - self.amount(&ab.1, player),
+            _ => 0,
         })
     }
 

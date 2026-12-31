@@ -1,5 +1,6 @@
 //! エラー（spec 7.2）。種類を表す決まった名前（`code`）と、関係する値で返す。
 
+use crate::event::CardRef;
 use crate::ids::{CardId, PlayerId};
 use serde::Serialize;
 use std::fmt;
@@ -36,6 +37,8 @@ pub enum Error {
         card: Option<CardId>,
         reason: Reason,
     },
+    /// 自動の処理が、上限の回数を超えて続いた（spec 4.8）。`cards` は、続いていた処理に関係するカード。
+    ProcessingLimit { limit: i64, cards: Vec<CardRef> },
     /// AI が選べる行動がない。
     NoAction,
 }
@@ -66,7 +69,7 @@ pub enum Reason {
     JustEntered,
     /// このターンの攻撃の回数を使い切った。
     AlreadyAttacked,
-    /// 攻撃できる相手がいない。
+    /// 攻撃できる相手か、効果の対象が足りない。
     NoTarget,
 }
 
@@ -118,6 +121,7 @@ impl Error {
             Self::MatchOver { .. } => "match_over",
             Self::NotYourDecision { .. } => "not_your_decision",
             Self::ActionNotAvailable { .. } => "action_not_available",
+            Self::ProcessingLimit { .. } => "processing_limit",
             Self::NoAction => "no_action",
         }
     }

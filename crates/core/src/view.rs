@@ -2,7 +2,7 @@
 
 use crate::ids::{CardId, PlayerId};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// 対戦の状態。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,8 +15,10 @@ pub struct MatchView {
     pub phase: String,
     /// いま判断するプレイヤー。対戦が終わっていれば空。
     pub decision_player: Option<PlayerId>,
-    /// 選択待ちの内容。選択待ちでなければ空。
+    /// 選択待ちの内容。選択待ちでなければ空。相手だけが知る内容の選択待ちも空になる。
     pub choice: Option<ChoiceView>,
+    /// いま行っている効果と、行うのを待っている誘発。先に行うものから順に並ぶ。
+    pub effects: Vec<EffectView>,
     /// プレイヤーの番号の順。
     pub players: Vec<PlayerView>,
     pub result: Option<MatchResult>,
@@ -48,9 +50,23 @@ pub struct CardView {
     pub owner: PlayerId,
     /// 今の能力の値。`health` に指定した能力は、受けたダメージを引いた値になる。
     pub values: BTreeMap<String, i64>,
+    /// 今の性質（タグ）。与えられたものを含む。
+    pub tags: BTreeSet<String>,
+    /// 付いている印の数。0 のものは含まない。
+    pub marks: BTreeMap<String, i64>,
+}
+
+/// 行っている効果か、待っている誘発。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectView {
+    pub player: PlayerId,
+    /// 効果を持つカード。使ったカードは、処理が終わるまでどのゾーンにも入っていない。
+    pub card: CardView,
 }
 
 /// 選択待ちの内容。選択肢そのものは `Match::actions` が返す。
+///
+/// `Match::view` では、判断するプレイヤーだけが知る内容（使う途中のカードと、見ているカード）は、相手の選択待ちに含まれない。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ChoiceView {
@@ -59,6 +75,21 @@ pub enum ChoiceView {
     /// `from` から `to` に移すカードを選ぶ。一枚ずつ選び、`remaining` は残りの枚数。
     MoveCard {
         from: String,
+        to: String,
+        remaining: u32,
+    },
+    /// カードを使うときか、誘発したときに、`card` の効果の一つを選ぶ。`modes` は、選べない効果も含む表示名の一覧。
+    Mode { card: CardId, modes: Vec<String> },
+    /// `card` の効果の対象を、一つずつ選ぶ。`remaining` は残りの数。
+    Target { card: CardId, remaining: u32 },
+    /// 効果の途中で、カードを一枚ずつ選ぶ。
+    Card {
+        card: Option<CardId>,
+        remaining: u32,
+    },
+    /// 見ているカード `cards` から、`to` に移すカードを選ぶ。
+    LookedCard {
+        cards: Vec<CardView>,
         to: String,
         remaining: u32,
     },

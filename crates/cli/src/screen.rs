@@ -155,6 +155,7 @@ impl<'a> Screen<'a> {
                 "-- {}に移すカードを選んでください（残り {remaining} 枚） --\n",
                 self.definition.zones[to].name
             ),
+            Some(_) => String::from("-- 選んでください --\n"),
         };
         for (i, action) in self.actions.iter().enumerate() {
             let _ = writeln!(s, " {}) {}", i + 1, self.action_line(action));
@@ -173,6 +174,8 @@ impl<'a> Screen<'a> {
             Action::ChooseCard { card } => self.numbered(*card),
             Action::ChoosePlayer { player } => format!("{}（プレイヤー）", self.who(*player)),
             Action::Cancel => "やめる".into(),
+            Action::Done => "選び終える".into(),
+            Action::ChooseMode { mode } => format!("効果 {}", mode + 1),
             Action::EndPhase => self
                 .definition
                 .phases
@@ -317,6 +320,7 @@ impl<'a> Screen<'a> {
                 self.target(target)
             ),
             Event::MatchEnded { .. } => "対戦終了".into(),
+            _ => return None,
         })
     }
 

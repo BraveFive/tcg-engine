@@ -15,6 +15,10 @@ pub enum Action {
     ChooseCard { card: CardId },
     /// 選択待ちで、プレイヤーを選ぶ。
     ChoosePlayer { player: PlayerId },
+    /// 選択待ちで、選ばせる効果（`modes`）の一つを選ぶ。`mode` は、書いた順に 0 から数える。
+    ChooseMode { mode: usize },
+    /// 選択待ちで、これ以上は選ばずに終える。`up_to` と書いた選択だけで選べる。
+    Done,
     /// 選択待ちをやめて、選ぶ前に戻る。やめられる選択待ちだけで選べる。
     Cancel,
     /// 今のフェーズを終える。
