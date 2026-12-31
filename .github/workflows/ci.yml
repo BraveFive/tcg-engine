@@ -1,0 +1,114 @@
+# CI（決定の記録は docs/decisions/0002-github.md。変更は gate:github を経る）
+# .claude/project.env の TEST_CMD を、PR と main への push のたびに実行する。
+# Claude は Linux で実装するため、対象OSだけで起きる不具合をここで見つける。
+# 続けて scripts/spec-lint.py で、仕様書・CR・マイルストーン・試験項目書・テスト結果の整合性を照合する。
+#
+# 文書だけの変更では、不要な検査を省く（判定は scripts/ci-scope.py）。
+#   コードや設定を含む変更        → test（テストと spec-lint）
+#   仕様書や CR などだけの変更    → scope の中で spec-lint だけ
+#   README などだけの変更         → 判定だけ
+# ブランチ保護で必須にするチェックは ci-result だけにする。test は省かれることがあり、
+# matrix のジョブを必須にすると、省かれたときに結果待ちのままマージできなくなるため。
+# 同じ理由で、on に paths / paths-ignore を付けない。
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tests: ${{ steps.scope.outputs.tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0   # 変更されたファイルと、マージ先との分岐点を調べるために履歴を使う
+
+      - name: 必要な検査を決める
+        id: scope
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: python3 scripts/ci-scope.py "$BASE" | tee -a "$GITHUB_OUTPUT"
+
+      # 文書だけの変更。テストの結果報告がないので、--tests-skipped を付ける
+      - name: spec-lint（仕様と実装の照合）
+        if: steps.scope.outputs.tests != 'true' && steps.scope.outputs.spec == 'true'
+        run: python3 scripts/spec-lint.py --hook --tests-skipped
+
+      # PR のチェックアウトにはローカルの main がなく、--hook は CR の手続きを検査しないため、マージ先を指定して実行する。
+      # テストの結果を使わないので、コードを含む変更でもここで実行する
+      - name: spec-lint（仕様変更の手続き）
+        if: steps.scope.outputs.spec == 'true' && github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: python3 scripts/spec-lint.py --diff "origin/$BASE_REF"
+
+  test:
+    needs: scope
+    # scope の spec-lint が失敗しても、テストの結果は出す
+    if: ${{ !cancelled() && needs.scope.outputs.tests == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # 版と部品は rust-toolchain.toml に従う
+      - name: Rust の準備
+        run: rustup toolchain install
+
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
+        with:
+          tool: cargo-nextest@0.9.155
+
+      - name: Test
+        # Windows ランナーでも同じ書き方で動くよう、bash（Git Bash）で実行する
+        shell: bash
+        run: |
+          set -a; . .claude/project.env; set +a
+          if [ -z "$TEST_CMD" ]; then echo "TEST_CMD が未設定です"; exit 1; fi
+          bash -c "$TEST_CMD"
+
+      # 人間が G3 で使うコマンドが Windows で動くことを、先に確かめる。入力は空にする
+      - name: 対戦ツールのビルドと起動
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -a; . .claude/project.env; set +a
+          bash -c "$PLAY_CMD" < /dev/null
+
+      # 上のテストが書き出した結果報告（TEST_REPORT）を読むので、テストの後に同じジョブで実行する。
+      # 結果は OS によらないため Linux だけで実行する（matrix.os に ubuntu-latest を残しておくこと）。
+      - name: spec-lint（仕様と実装の照合）
+        if: runner.os == 'Linux'
+        run: python3 scripts/spec-lint.py --hook
+
+  # 省かれたジョブがあっても必ず結果を出す。ブランチ保護で必須にするのはこのジョブ
+  ci-result:
+    needs: [scope, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 結果をまとめる
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          TEST: ${{ needs.test.result }}
+          TESTS_NEEDED: ${{ needs.scope.outputs.tests }}
+        run: |
+          echo "scope: $SCOPE / test: $TEST（テストが必要: $TESTS_NEEDED）"
+          [ "$SCOPE" = success ] || exit 1
+          if [ "$TESTS_NEEDED" = false ]; then [ "$TEST" = skipped ]; else [ "$TEST" = success ]; fi
